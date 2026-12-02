@@ -1,0 +1,17 @@
+{
+    "base_id": "GFSA04",
+    "from": "User",
+    "inherits": "CR-PLA @Creality Ender-3 V2 0.4 nozzle",
+    "is_custom_defined": "0",
+    "name": "eSUN PLA-Basic - Fast",
+    "filament_settings_id": ["eSUN PLA-Basic - Fast"],
+    "filament_vendor": ["eSUN"],
+    "version": "26.11.25.20",
+    "compatible_printers": [],
+    "compatible_printers_condition": "",
+    "nozzle_temperature_initial_layer": ["225"],
+    "nozzle_temperature": ["220"],
+    "cool_plate_temp": ["55"],
+    "filament_flow_ratio": ["0.98"],
+    "filament_max_volumetric_speed": ["12"]
+}

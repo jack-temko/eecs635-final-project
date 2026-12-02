@@ -13,6 +13,7 @@
 | `stl/rx_half.stl` | Receiver tower + rail 0–180 mm with dovetail tongue (202 × 80 × 118 mm) |
 | `stl/tx_half.stl` | Transmitter tower + rail 170–340 mm with dovetail groove (192 × 80 × 118 mm) |
 | `stl/pin.stl` | Joint locking pin |
+| `stl/fit_test.stl` | Fit test (~10 g): board pocket + USB clip on a short tower section, dovetail tongue and groove stubs, pin. Same parameters and orientation as the real parts |
 
 ## Print settings
 
@@ -22,7 +23,23 @@ Tuned for an Ender 3-class printer (220 × 220 mm bed). Each half fits the bed l
 - 3 walls, 4 top/bottom layers, 20–25 % infill
 - **No supports.** Print every part as exported: the halves stand on their foot with the tower vertical, and the pin lies on its flat side.
 - Use a 5 mm brim on the halves. The towers are tall and thin, and the brim stops the corners lifting.
-- Print a test of the board pocket first if you're unsure of your printer's tolerance (see Tuning).
+- After changing any clearance, print `fit_test.stl` first, which takes a few minutes. Check that the board presses into the pocket and clicks in, the USB cable snaps into the clip, the tongue slides down into the groove without wobble, and the pin pushes through both stubs. Then adjust the values in Tuning and re-export.
+- For faster drafts on an Ender-3 V2, use 0.32 mm layers, 2 walls, 10 % lightning infill and 1500 mm/s² acceleration (500 mm/s² on outer walls). This is roughly half the time of 0.20 mm Standard, and the fit features are unaffected.
+
+### Creality Print 7.3 presets (Ender-3 V2)
+
+`creality_print/` holds the user presets these parts were printed with:
+
+| Preset | Where it goes | What it is |
+|---|---|---|
+| `0.32mm Draft @Creality Ender-3 V2 0.4 nozzle` | `process/` | The fast draft settings above, plus precise outer wall, avoid crossing walls, reduce infill retraction, and slow down for curled perimeters |
+| `Creality Ender-3 V2 0.4 nozzle - Fast` | `machine/` | Stock V2 with acceleration limits raised to 1500 mm/s² (sent in the G-code, so no firmware change) and a 0.2 mm slope-lift Z-hop |
+| `eSUN PLA-Basic - Fast` | `filament/` | 225 °C first layer, 220 °C after, 12 mm³/s max flow |
+| `eSUN PLA-Basic` | `filament/` | 0.20 mm Standard-quality PLA preset (215 °C, flow 0.98) |
+
+To install, close Creality Print. Copy each file into `%APPDATA%\Creality\Creality Print\7.3\user\default\<process|machine|filament>\`, then restart Creality Print. Its "Import Configs" option also works.
+
+Before printing at 1500 mm/s², check that the belts are tight and the roller nuts leave no wobble.
 
 ## Assembly
 

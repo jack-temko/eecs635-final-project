@@ -13,7 +13,7 @@
 // All parts print in the orientation they are modelled in (no supports).
 // No metal anywhere: everything is printed, press-fit or adhesive.
 
-part = "assembly"; // [assembly, rx_half, tx_half, pin]
+part = "assembly"; // [assembly, rx_half, tx_half, pin, fit_test]
 
 /* [Geometry] */
 spacing    = 340;   // antenna face to antenna face (mm)
@@ -129,20 +129,23 @@ module pocket_frame() {
             cylinder(r = nub_r, h = nub_len, $fn = 16);
 }
 
+// Slotted channel standing on the foot, so it has no overhang to support.
 module usb_clip() {
     ri = usb_cable_d / 2 + 0.2;
     ro = ri + 1.6;
+    z0 = foot_t - eps;
+    h  = usb_clip_z + usb_clip_h - z0;
     difference() {
         union() {
-            translate([cable_x, 0, usb_clip_z]) cylinder(r = ro, h = usb_clip_h);
+            translate([cable_x, 0, z0]) cylinder(r = ro, h = h);
             // stem to the tower back
-            translate([cable_x, -ro + 0.5, usb_clip_z])
-                cube([-tower_t - cable_x + eps, 2 * ro - 1, usb_clip_h]);
+            translate([cable_x, -ro + 0.5, z0])
+                cube([-tower_t - cable_x + eps, 2 * ro - 1, h]);
         }
-        translate([cable_x, 0, usb_clip_z - 1]) cylinder(r = ri, h = usb_clip_h + 2);
+        translate([cable_x, 0, z0 - 1]) cylinder(r = ri, h = h + 2);
         // snap-in opening facing away from the tower
-        translate([cable_x - ro - 1, -0.375 * usb_cable_d, usb_clip_z - 1])
-            cube([ro + 1, 0.75 * usb_cable_d, usb_clip_h + 2]);
+        translate([cable_x - ro - 1, -0.375 * usb_cable_d, z0 - 1])
+            cube([ro + 1, 0.75 * usb_cable_d, h + 2]);
     }
 }
 
@@ -258,9 +261,56 @@ module pin() {
 }
 
 // ================================================================== output
+// ================================================================ fit test
+// Only the parts that have to fit, using the same parameters and print
+// orientation as the real halves (~10 g instead of ~150 g):
+//   - a short tower section with the board pocket and the USB cable clip
+//   - a rail stub with the dovetail tongue (RX side) and one with the groove
+//     (TX side), both with the pin hole
+//   - the pin
+module fit_coupon() {
+    frame_bot = board_top_z - board_l - board_clear - pocket_wall;
+    lift      = foot_t + 3;
+    clip_y    = -(pocket_y + pocket_wall + 6);
+    y0 = clip_y - 7;
+    y1 = pocket_y + pocket_wall + 3;
+    h  = lift + board_l + 2 * board_clear + 2 * pocket_wall + 2;
+    translate([-tower_t, y0, 0]) cube([tower_t, y1 - y0, h]);
+    translate([-16, y0, 0]) cube([22, y1 - y0, foot_t]);
+    translate([0, 0, lift - frame_bot]) pocket_frame();
+    translate([0, clip_y, 0]) usb_clip();
+}
+
+module tongue_stub(len = 15) {
+    difference() {
+        union() {
+            translate([joint_x - len, -rail_w / 2, 0]) cube([len, rail_w, rail_t]);
+            linear_extrude(rail_t) tongue_2d();
+        }
+        pin_hole();
+    }
+}
+
+module groove_stub(len = 20) {
+    difference() {
+        translate([joint_x, -rail_w / 2, 0]) cube([len, rail_w, rail_t]);
+        translate([0, 0, -1]) linear_extrude(rail_t + 2) tongue_2d(joint_clear);
+        pin_hole();
+    }
+}
+
+module fit_test() {
+    fit_coupon();
+    translate([-joint_x, 45, 0]) tongue_stub();
+    translate([-joint_x - 5, 80, 0]) groove_stub();
+    translate([-15, 108, 0]) pin();
+}
+
+// ================================================================== output
 if (part == "rx_half") rx_half();
 else if (part == "tx_half") tx_half();
 else if (part == "pin") pin();
+else if (part == "fit_test") fit_test();
 else {
     color("SteelBlue") rx_half();
     color("Orange") tx_half();

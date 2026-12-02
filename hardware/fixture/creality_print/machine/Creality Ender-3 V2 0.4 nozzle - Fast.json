@@ -1,0 +1,14 @@
+{
+    "from": "User",
+    "inherits": "Creality Ender-3 V2 0.4 nozzle",
+    "is_custom_defined": "0",
+    "name": "Creality Ender-3 V2 0.4 nozzle - Fast",
+    "printer_settings_id": "Creality Ender-3 V2 0.4 nozzle - Fast",
+    "version": "26.11.25.20",
+    "machine_max_acceleration_extruding": ["1500", "1500"],
+    "machine_max_acceleration_travel": ["1500", "1500"],
+    "machine_max_acceleration_x": ["1500", "1500"],
+    "machine_max_acceleration_y": ["1500", "1500"],
+    "z_hop": ["0.2"],
+    "z_hop_types": ["Slope Lift"]
+}
