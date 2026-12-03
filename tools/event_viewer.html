@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CSI gesture CNN - event viewer</title>
+<style>
+  :root { --fg:#1d2329; --muted:#6b7480; --line:#e3e6ea; --bg:#fafbfc; --card:#fff;
+          --swipe:#2a9d8f; --swipe_back:#e76f51; --palm:#d4a017; --other:#8d99ae; --ok:#1b7f5b; --bad:#c0392b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); }
+  header { display:flex; gap:16px; align-items:center; padding:10px 18px; border-bottom:1px solid var(--line); background:var(--card);
+           position:sticky; top:0; z-index:2; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0 8px 0 0; font-weight:600; }
+  select { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  #summary { color:var(--muted); font-size:13px; flex:1 1 400px; }
+  .wrap { display:grid; grid-template-columns: 290px 1fr; min-height: calc(100vh - 54px); }
+  nav { border-right:1px solid var(--line); overflow-y:auto; max-height: calc(100vh - 54px); position:sticky; top:54px; background:var(--card); }
+  nav .ev { display:grid; grid-template-columns: 34px 1fr 46px; gap:6px; padding:6px 12px; cursor:pointer; border-bottom:1px solid #f1f2f4; font-size:13px; }
+  nav .ev:hover { background:#f5f7f9; }
+  nav .ev.sel { background:#e8f1fb; }
+  nav .n { color:var(--muted); font-variant-numeric: tabular-nums; }
+  nav .mark { text-align:right; font-variant-numeric: tabular-nums; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:5px; vertical-align:middle; }
+  main { padding:18px 22px 40px; max-width: 1250px; }
+  .top { display:grid; grid-template-columns: 1fr 300px; gap:22px; align-items:start; }
+  .verdict { font-size:22px; font-weight:600; margin:0 0 4px; }
+  .verdict .ok { color:var(--ok); } .verdict .bad { color:var(--bad); }
+  .overview { margin:0; }
+  .why { margin:8px 0 0; padding:8px 10px; background:#fdf1ef; border-left:3px solid var(--bad); border-radius:4px; }
+  .probs .row { display:grid; grid-template-columns: 110px 1fr 40px; gap:8px; align-items:center; font-size:13px; margin:3px 0; }
+  .bar { height:12px; background:#eef0f2; border-radius:3px; overflow:hidden; }
+  .bar > div { height:100%; }
+  section { display:grid; grid-template-columns: minmax(420px, 640px) 1fr; gap:22px; margin-top:22px; padding-top:16px; border-top:1px solid var(--line); }
+  section h2 { font-size:14px; margin:0 0 6px; font-weight:600; grid-column: 1 / -1; }
+  section h2 span { color:var(--muted); font-weight:400; }
+  .fig { position:relative; }
+  .fig canvas { width:100%; display:block; image-rendering: pixelated; border-radius:3px; }
+  .fig svg { position:absolute; left:0; top:0; width:100%; height:100%; overflow:visible; }
+  .text { font-size:13.5px; }
+  .ylab { font-size:11px; color:var(--muted); display:flex; justify-content:space-between; margin-top:3px; }
+  .legend { font-size:12px; color:var(--muted); margin-top:4px; }
+  .legend i { display:inline-block; width:14px; height:3px; vertical-align:middle; margin:0 4px 0 10px; }
+  @media (max-width: 1180px) {
+    .wrap { grid-template-columns: 220px 1fr; }
+    section, .top { grid-template-columns: 1fr; gap: 10px; }
+    .text { max-width: 720px; }
+  }
+  kbd { font:11px monospace; border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 4px; background:#fff; }
+  .hint { color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Gesture CNN: event viewer</h1>
+  <label>Session <select id="sess"></select></label>
+  <label>Show <select id="filt">
+    <option value="all">all movements</option><option value="wrong">mistakes only</option>
+    <option value="swipe">swipes</option><option value="swipe_back">swipe + backs</option>
+    <option value="palm">palms</option><option value="other">not a gesture</option></select></label>
+  <span id="summary"></span>
+  <span class="hint"><kbd>&larr;</kbd> <kbd>&rarr;</kbd> step</span>
+</header>
+<div class="wrap">
+  <nav id="list"></nav>
+  <main id="main"></main>
+</div>
+<script>
+const DATA = /*DATA*/null;
+const CLS = ["swipe", "swipe_back", "palm", "other"];
+const NAME = {swipe:"swipe", swipe_back:"swipe + back", palm:"palm", other:"not a gesture"};
+const COL = {swipe:"#2a9d8f", swipe_back:"#e76f51", palm:"#d4a017", other:"#8d99ae"};
+let S = 0, shown = [], cur = 0;
+
+// ---------- colour maps
+function lerp(a, b, t) { return a + (b - a) * t; }
+function ramp(stops, t) {
+  t = Math.max(0, Math.min(1, t));
+  const i = Math.min(stops.length - 2, Math.floor(t * (stops.length - 1)));
+  const f = t * (stops.length - 1) - i, a = stops[i], b = stops[i + 1];
+  return [lerp(a[0], b[0], f), lerp(a[1], b[1], f), lerp(a[2], b[2], f)];
+}
+const DIVERGE = [[33,102,172],[103,169,207],[247,247,247],[239,138,98],[178,24,43]];
+const MAGMA = [[0,0,4],[59,15,112],[140,41,129],[222,73,104],[254,159,109],[252,253,191]];
+const VIRIDIS = [[68,1,84],[59,82,139],[33,145,140],[94,201,98],[253,231,37]];
+
+function heat(canvas, M, map, lo, hi) {
+  const rows = M.length, cols = M[0].length;
+  canvas.width = cols; canvas.height = rows;
+  const ctx = canvas.getContext("2d"), img = ctx.createImageData(cols, rows);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const [R, G, B] = ramp(map, (M[r][c] - lo) / (hi - lo)), k = 4 * (r * cols + c);
+    img.data[k] = R; img.data[k + 1] = G; img.data[k + 2] = B; img.data[k + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+function svgEl(tag, attrs) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+}
+function path(vals, y0, y1, lo, hi) {   // in a 0..1000 x y0..y1 box
+  return vals.map((v, i) => {
+    const x = 1000 * i / (vals.length - 1), t = (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo);
+    return (i ? "L" : "M") + x.toFixed(1) + "," + (y1 - t * (y1 - y0)).toFixed(1);
+  }).join("");
+}
+function dipMarks(svg, dips, h) {
+  dips.forEach((p, j) => {
+    svg.appendChild(svgEl("line", {x1: 1000 * p, x2: 1000 * p, y1: 0, y2: h, stroke: "#111", "stroke-width": 1.5,
+      "stroke-dasharray": "5 4", "vector-effect": "non-scaling-stroke", opacity: 0.55}));
+  });
+  // numbered tags as HTML (text inside the stretched SVG would be distorted)
+  const fig = svg.parentElement;
+  dips.forEach((p, j) => {
+    const t = document.createElement("span");
+    t.textContent = j + 1;
+    t.style.cssText = `position:absolute;top:2px;left:calc(${100 * p}% + 4px);font-size:11px;font-weight:600;` +
+      "background:rgba(255,255,255,.85);padding:0 3px;border-radius:3px";
+    fig.appendChild(t);
+  });
+}
+
+// ---------- page
+function sessionLabel(s) { return `${s.when.slice(5, 16)}  ${s.place}  (${s.set})`; }
+function init() {
+  const sel = document.getElementById("sess");
+  DATA.forEach((s, i) => { const o = document.createElement("option"); o.value = i; o.textContent = sessionLabel(s); sel.appendChild(o); });
+  sel.value = DATA.length - 1;
+  sel.onchange = () => { S = +sel.value; cur = 0; refresh(); };
+  document.getElementById("filt").onchange = () => { cur = 0; refresh(); };
+  document.addEventListener("keydown", e => {
+    if (e.key === "ArrowRight" || e.key === "j") { cur = Math.min(shown.length - 1, cur + 1); draw(); }
+    if (e.key === "ArrowLeft" || e.key === "k") { cur = Math.max(0, cur - 1); draw(); }
+  });
+  S = DATA.length - 1;
+  refresh();
+}
+function refresh() {
+  const s = DATA[S], f = document.getElementById("filt").value;
+  document.getElementById("summary").textContent = (s.note ? s.note + " - " : "") + s.summary;
+  shown = s.events.map((e, i) => ({e, i})).filter(({e}) =>
+    f === "all" || (f === "wrong" ? e.truth !== e.pred : e.truth === f));
+  const list = document.getElementById("list");
+  list.innerHTML = "";
+  shown.forEach(({e, i}, k) => {
+    const d = document.createElement("div");
+    d.className = "ev";
+    const ok = e.truth === e.pred;
+    d.innerHTML = `<span class="n">${i + 1}</span><span><span class="dot" style="background:${COL[e.truth]}"></span>${NAME[e.truth]}` +
+      (ok ? "" : ` &rarr; <b style="color:${COL[e.pred]}">${NAME[e.pred]}</b>`) + `</span>` +
+      `<span class="mark" style="color:${ok ? "var(--ok)" : "var(--bad)"}">${ok ? "&#10003;" : "&#10007;"} ${Math.round(100 * e.conf)}%</span>`;
+    d.onclick = () => { cur = k; draw(); };
+    list.appendChild(d);
+  });
+  draw();
+}
+function draw() {
+  const main = document.getElementById("main");
+  [...document.querySelectorAll("nav .ev")].forEach((d, k) => d.classList.toggle("sel", k === cur));
+  const sel = document.querySelectorAll("nav .ev")[cur];
+  if (sel) sel.scrollIntoView({block: "nearest"});
+  if (!shown.length) { main.innerHTML = "<p>No movements match this filter.</p>"; return; }
+  const {e, i} = shown[cur], T = e.text, ok = e.truth === e.pred;
+  main.innerHTML = `
+  <div class="top">
+    <div>
+      <p class="verdict">Movement ${i + 1} of ${DATA[S].events.length}: ${NAME[e.truth]}
+        <span class="${ok ? "ok" : "bad"}">${ok ? "&#10003; read correctly" : "&#10007; read as " + NAME[e.pred]}</span></p>
+      <p class="overview">${T.overview}</p>
+      ${T.why ? `<p class="why">${T.why}</p>` : ""}
+    </div>
+    <div class="probs">${CLS.map((c, k) => `<div class="row"><span>${NAME[c]}</span>
+      <div class="bar"><div style="width:${100 * e.probs[k]}%;background:${COL[c]};opacity:${c === e.pred ? 1 : .45}"></div></div>
+      <span>${Math.round(100 * e.probs[k])}%</span></div>`).join("")}
+      <div class="hint">final answer; it acts at 50% or more</div></div>
+  </div>
+  <section><h2>1 &nbsp;What it sees <span>- the 18 inputs, movement &plusmn; 0.5 s</span></h2>
+    <div><div class="fig" id="f1"><canvas id="c1" style="height:230px"></canvas><svg id="s1" viewBox="0 0 1000 230" preserveAspectRatio="none"></svg></div>
+      <div class="legend">heatmap: amplitude bands 0-15 (top to bottom) <i style="background:#e76f51"></i>RSSI <i style="background:#264653"></i>motion &nbsp; dashed, numbered = RSSI dips (also on the other diagrams)</div></div>
+    <div class="text">${T.sees}</div></section>
+  <section><h2>2 &nbsp;Where it looked <span>- gradient &times; input for its answer</span></h2>
+    <div><div class="fig"><canvas id="c2" style="height:72px"></canvas><svg id="s2" viewBox="0 0 1000 72" preserveAspectRatio="none"></svg></div>
+      <div class="ylab"><span>rows: amplitude (avg band), motion, RSSI</span><span>bright = pushed the answer</span></div></div>
+    <div class="text">${T.looked}</div></section>
+  <section><h2>3 &nbsp;Feature detectors <span>- last conv layer, 32 learned patterns</span></h2>
+    <div><div class="fig"><canvas id="c3" style="height:190px"></canvas><svg id="s3" viewBox="0 0 1000 190" preserveAspectRatio="none"></svg></div>
+      <div class="ylab"><span>rows: detector 0 (top) to 31</span><span>each row scaled to its own peak</span></div></div>
+    <div class="text">${T.detectors}</div></section>
+  <section><h2>4 &nbsp;Thinking as it reads <span>- answer if it stopped at each point</span></h2>
+    <div><div class="fig" style="height:170px"><svg id="s4" viewBox="0 0 1000 170" preserveAspectRatio="none" style="background:#fff;border:1px solid var(--line);border-radius:3px"></svg></div>
+      <div class="legend">${CLS.map(c => `<i style="background:${COL[c]}"></i>${NAME[c]}`).join(" ")} &nbsp; dotted = 50%</div></div>
+    <div class="text">${T.thinking}</div></section>`;
+
+  heat(document.getElementById("c1"), e.amp, DIVERGE, -2.5, 2.5);
+  const s1 = document.getElementById("s1");
+  s1.appendChild(svgEl("path", {d: path(e.mot, 20, 210, -2.5, 3.5), fill: "none", stroke: "#264653", "stroke-width": 1.6, "vector-effect": "non-scaling-stroke"}));
+  s1.appendChild(svgEl("path", {d: path(e.rssi, 20, 210, -3.5, 2.5), fill: "none", stroke: "#e76f51", "stroke-width": 2.4, "vector-effect": "non-scaling-stroke"}));
+  dipMarks(s1, e.dips, 230);
+  heat(document.getElementById("c2"), e.sal, MAGMA, 0, 1);
+  dipMarks(document.getElementById("s2"), e.dips, 72);
+  heat(document.getElementById("c3"), e.conv, VIRIDIS, 0, 1);
+  dipMarks(document.getElementById("s3"), e.dips, 190);
+  const s4 = document.getElementById("s4");
+  s4.appendChild(svgEl("line", {x1: 0, x2: 1000, y1: 85, y2: 85, stroke: "#999", "stroke-dasharray": "3 4", "vector-effect": "non-scaling-stroke"}));
+  dipMarks(s4, e.dips, 170);
+  CLS.forEach((c, k) => s4.appendChild(svgEl("path", {d: path(e.belief.map(b => b[k]), 6, 164, 0, 1), fill: "none",
+    stroke: COL[c], "stroke-width": c === e.pred ? 3 : 1.8, "vector-effect": "non-scaling-stroke"})));
+}
+init();
+</script>
+</body>
+</html>

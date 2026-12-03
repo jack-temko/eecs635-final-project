@@ -155,6 +155,8 @@ tools/
   analyze_session.py   detection / segmentation / classification report
   gesture_live.py      live gesture detector: train / evaluate / live demo with quick calibration
   false_rate.py        false actions per hour on background recordings
+  event_viewer.py      builds models/event_viewer.html: every movement of every session, what the
+                       held-out CNN saw / looked at / "thought", explained in generated text
   proposal_figures.py  figures for docs/proposal
   experiments/         one-off studies behind the results in docs/project_log.md
                        (augmentation, Doppler, RSSI, phase, two-way, CNN sweeps, hand-written weights, ...)

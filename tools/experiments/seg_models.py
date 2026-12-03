@@ -61,6 +61,9 @@ SWEEP = {
     "v_lowlr": dict(lr=7e-4, epochs=40),
     "v_warp25": dict(warp=0.25, shift=8),
     "v_seeds3": dict(seeds=3),
+    "n_fixed": dict(norm="fixed"),         # causal rescaling options (live-compatible)
+    "n_window": dict(norm="window"),
+    "ph": dict(phase=True),
 }
 CONFIGS.update({k: {**_V, **v} for k, v in SWEEP.items()})
 
@@ -94,9 +97,26 @@ def session_grid(path):
     return out
 
 
-def channels(S, phase):
+# Fixed rescaling constants (rough averages over the 10 rig sessions): amplitude bands,
+# motion / floor, RSSI relative to its trailing 10 s median. Unlike per-session rescaling
+# these need no future data, so the live demo can use them as-is.
+FIXED_MU = np.r_[np.ones(NB), 1.7, -1.7].astype(np.float32)
+FIXED_SD = np.r_[np.full(NB, 0.13), 1.8, 7.0].astype(np.float32)
+
+
+def channels(S, phase, norm="session"):
     X = np.c_[S["amp"], S["mot"], S["rrel"]] if not phase else np.c_[S["amp"], S["mot"], S["rrel"], S["ph"]]
-    return ((X - X.mean(0)) / (X.std(0) + 1e-6)).astype(np.float32)        # per-session rescaling
+    if norm == "session":                  # whole-session statistics (needs the future)
+        return ((X - X.mean(0)) / (X.std(0) + 1e-6)).astype(np.float32)
+    Xf = (X[:, :NB + 2] - FIXED_MU) / FIXED_SD                              # "fixed" / "window"
+    if phase:                              # phase-motion channels: rescaled per window (or not at all)
+        Xf = np.c_[Xf, X[:, NB + 2:]]
+    return Xf.astype(np.float32)
+
+
+def window_norm(w):
+    """Per-window rescaling: each channel to zero mean / unit spread within the window."""
+    return ((w - w.mean(0)) / (w.std(0) + 1e-3)).astype(np.float32)
 
 
 def cut(X, g0, start, end, win):
@@ -127,7 +147,7 @@ def segments(path):
 
 def build(path, cfg, train, rng):
     S = session_grid(path)
-    X = channels(S, cfg["phase"])
+    X = channels(S, cfg["phase"], cfg.get("norm", "session"))
     segs = segments(path)
     F_all = np.stack([d["x_quiet"] for d in segs])
     fmu, fsd = F_all.mean(0), F_all.std(0) + 1e-6
@@ -139,7 +159,7 @@ def build(path, cfg, train, rng):
             w = cut(X, float(S["g0"]), d["start"] + js, d["end"] + je, cfg["win"])
             if w is None:
                 continue
-            W.append(w)
+            W.append(window_norm(w) if cfg.get("norm") == "window" else w)
             F.append(np.r_[(d["x_quiet"] - fmu) / fsd, d["end"] - d["start"]])
             y.append(d["c"])
             ids.append(j)
