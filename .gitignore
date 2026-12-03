@@ -13,3 +13,6 @@ __pycache__/
 
 # Recorder's per-computer setup memory
 data/.last_setup.json
+
+# Trained models (regenerate with tools/gesture_live.py train)
+models/

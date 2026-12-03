@@ -1,0 +1,449 @@
+<title>WaveSense Team Brief</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Layout: one reading column (~68ch) with full-width figures; a lab-notebook feel —
+   instrument teal for signal, amber for the hand / the thing that changes it. */
+:root {
+  --bg: #f6f8f7;
+  --surface: #ffffff;
+  --fg: #16201e;
+  --muted: #55625f;
+  --rule: #d6dedb;
+  --signal: #0d7268;
+  --hand: #b4540c;
+  --code-bg: #eaf0ee;
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1514; --surface: #151d1c; --fg: #e4ecea; --muted: #9aaba7; --rule: #2a3634;
+    --signal: #3fc5b6; --hand: #f29a4a; --code-bg: #1b2524; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1514; --surface: #151d1c; --fg: #e4ecea; --muted: #9aaba7; --rule: #2a3634;
+  --signal: #3fc5b6; --hand: #f29a4a; --code-bg: #1b2524; color-scheme: dark;
+}
+
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 16px; line-height: 1.6; }
+.wrap { max-width: 860px; margin: 0 auto; padding-block: 2.5rem 4rem;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.prose { max-width: 68ch; }
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.15; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2rem, 5vw, 2.8rem); font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.55rem; font-weight: 600; }
+h3 { font-size: 1.1rem; font-weight: 600; }
+p { margin: 0; }
+a { color: var(--signal); }
+code, .mono { font-family: var(--font-mono); font-size: 0.9em; }
+code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; }
+.eyebrow { font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+
+header { display: grid; gap: 0.9rem; padding-bottom: 2rem; border-bottom: 1px solid var(--rule); }
+.lede { font-size: 1.15rem; color: var(--muted); max-width: 62ch; }
+.lede strong { color: var(--fg); font-weight: 600; }
+
+nav.toc { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; padding: 1rem 0 0; font-size: 0.9rem; }
+nav.toc a { color: var(--muted); text-decoration: none; }
+nav.toc a:hover, nav.toc a:focus-visible { color: var(--signal); text-decoration: underline; }
+
+section { display: grid; gap: 1rem; padding-top: 2.75rem; }
+section > .prose { display: grid; gap: 0.9rem; }
+
+figure { margin: 0.5rem 0 0; display: grid; gap: 0.6rem; }
+.fig-box { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 1rem; overflow-x: auto; }
+figure svg { display: block; width: 100%; height: auto; min-width: 560px; color: var(--fg); font-family: var(--font-body); }
+figcaption { font-size: 0.88rem; color: var(--muted); max-width: 72ch; }
+.sig { color: var(--signal); }
+.hand { color: var(--hand); }
+
+pre.line { margin: 0; background: var(--code-bg); border-radius: 8px; padding: 0.9rem 1rem; overflow-x: auto;
+  font-family: var(--font-mono); font-size: 0.85rem; line-height: 1.5; white-space: pre; }
+.fields { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1rem; font-size: 0.92rem; }
+.fields dt { font-family: var(--font-mono); color: var(--signal); }
+.fields dd { margin: 0; min-width: 0; }
+
+ol.steps { margin: 0; padding-left: 1.3rem; display: grid; gap: 0.7rem; }
+ol.steps li::marker { font-family: var(--font-mono); color: var(--signal); }
+ul { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.4rem; }
+
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.92rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 0.55rem 0.8rem 0.55rem 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+td.num { font-family: var(--font-mono); white-space: nowrap; }
+td.good { color: var(--signal); font-weight: 600; }
+td.bad { color: var(--hand); font-weight: 600; }
+
+.callout { border-left: 3px solid var(--hand); padding: 0.2rem 0 0.2rem 1rem; max-width: 68ch; }
+.callout h3 { margin-bottom: 0.3rem; }
+
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; }
+.card { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 1rem 1.1rem; display: grid; gap: 0.5rem; align-content: start; min-width: 0; }
+.card p, .card li { font-size: 0.93rem; }
+
+dl.glossary { display: grid; grid-template-columns: max-content 1fr; gap: 0.6rem 1.2rem; margin: 0; }
+dl.glossary dt { font-weight: 600; }
+dl.glossary dd { margin: 0; color: var(--muted); min-width: 0; }
+
+footer { margin-top: 3rem; padding-top: 1.2rem; border-top: 1px solid var(--rule); font-size: 0.85rem; color: var(--muted); }
+
+@media (max-width: 560px) {
+  .fields, dl.glossary { grid-template-columns: 1fr; gap: 0.15rem; }
+  .fields dd, dl.glossary dd { margin-bottom: 0.5rem; }
+}
+</style>
+
+<div class="wrap">
+
+<header>
+  <p class="eyebrow">EECS 635 · Embedded Machine Learning · Final project</p>
+  <h1>Seeing hand gestures with Wi-Fi</h1>
+  <p class="lede">One ESP32-S3 sends Wi-Fi packets, another measures <strong>how each packet arrived across 64 frequencies</strong>. A hand between them changes that pattern, and each gesture changes it differently. We record those changes, cut out the moments of motion, and train a model to name the gesture. Eventually that model runs on the board itself.</p>
+  <nav class="toc" aria-label="Sections">
+    <a href="#idea">The idea</a>
+    <a href="#system">The system</a>
+    <a href="#data">The data</a>
+    <a href="#processing">From packets to gestures</a>
+    <a href="#results">Results so far</a>
+    <a href="#problems">What we fixed</a>
+    <a href="#next">Next steps</a>
+    <a href="#meeting">For the 5 pm meeting</a>
+    <a href="#glossary">Glossary</a>
+  </nav>
+</header>
+
+<section id="idea">
+  <p class="eyebrow">1 · The idea</p>
+  <h2>A Wi-Fi link is a very sensitive motion sensor</h2>
+  <div class="prose">
+    <p>A Wi-Fi signal doesn't travel on one straight line. It reaches the receiver along many paths at once: straight across, off the table, off the walls, off your hand. Those copies add up at the receiver. At some frequencies they reinforce each other, at others they cancel. Move a hand and you change one of those paths, so the pattern of strong and weak frequencies shifts.</p>
+    <p>Wi-Fi already measures this pattern for its own use: the receiver needs it to decode each packet. It's called <strong>Channel State Information (CSI)</strong>, and the ESP32 lets us read it out. For every packet we get 64 numbers, one per <em>subcarrier</em> (a narrow slice of the Wi-Fi channel). 52 of them carry signal; the rest are empty guard bands.</p>
+  </div>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 760 230" role="img" aria-label="Signal travels from the transmitter to the receiver along a direct path and along reflected paths off a wall and off a hand; moving the hand changes one path and therefore the combined signal.">
+        <defs>
+          <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+          <marker id="a1h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--hand)"/></marker>
+        </defs>
+        <!-- wall -->
+        <rect x="60" y="18" width="640" height="10" fill="currentColor" opacity="0.15"/>
+        <text x="380" y="14" text-anchor="middle" font-size="12" fill="currentColor" opacity="0.7">wall / ceiling</text>
+        <!-- tx / rx -->
+        <rect x="40" y="140" width="96" height="48" rx="6" fill="var(--surface)" stroke="currentColor"/>
+        <text x="88" y="161" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">tx board</text>
+        <text x="88" y="178" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.7">100 packets/s</text>
+        <rect x="624" y="140" width="96" height="48" rx="6" fill="var(--surface)" stroke="currentColor"/>
+        <text x="672" y="161" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">rx board</text>
+        <text x="672" y="178" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.7">measures CSI</text>
+        <!-- direct -->
+        <line x1="136" y1="164" x2="620" y2="164" stroke="var(--signal)" stroke-width="2.5" marker-end="url(#a1)" style="color:var(--signal)"/>
+        <text x="300" y="158" font-size="12" fill="var(--signal)">direct path</text>
+        <!-- wall bounce -->
+        <polyline points="120,140 380,30 640,140" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.7" marker-end="url(#a1)"/>
+        <text x="380" y="52" text-anchor="middle" font-size="12" fill="currentColor" opacity="0.75">reflection (stays fixed)</text>
+        <!-- hand bounce -->
+        <polyline points="130,186 470,214 636,188" fill="none" stroke="var(--hand)" stroke-width="2" marker-end="url(#a1h)"/>
+        <circle cx="470" cy="208" r="9" fill="var(--hand)" opacity="0.25" stroke="var(--hand)"/>
+        <text x="470" y="200" text-anchor="middle" font-size="12" fill="var(--hand)" font-weight="600">hand</text>
+        <text x="300" y="214" font-size="12" fill="var(--hand)">reflection off the hand (changes when it moves)</text>
+      </svg>
+    </div>
+    <figcaption>The receiver sees the sum of every path. Walls and furniture add fixed paths; the hand adds one that moves. Our signal is the change that path causes.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 620 230" role="img" aria-label="Measured signal strength across 52 subcarriers for an empty setup and with a hand held still in the path; the peaks and dips move to different subcarriers when the hand is present.">
+        <g transform="translate(46,10)">
+          <line x1="10" y1="170" x2="550" y2="170" stroke="currentColor" opacity="0.4"/>
+          <line x1="10" y1="10" x2="10" y2="170" stroke="currentColor" opacity="0.4"/>
+          <text x="280" y="196" text-anchor="middle" font-size="12" fill="currentColor" opacity="0.75">subcarrier (52 data subcarriers, low → high frequency)</text>
+          <text x="-80" y="-30" transform="rotate(-90)" text-anchor="middle" font-size="12" fill="currentColor" opacity="0.75">relative strength</text>
+          <polyline fill="none" stroke="var(--signal)" stroke-width="2.2" points="10.0,57.4 20.6,45.3 31.2,38.6 41.8,37.2 52.4,41.9 62.9,53.1 73.5,68.4 84.1,87.5 94.7,110.7 105.3,133.8 115.9,158.7 126.5,148.3 137.1,124.2 147.6,101.2 158.2,78.2 168.8,59.5 179.4,44.5 190.0,33.5 200.6,28.8 211.2,29.5 221.8,36.6 232.4,48.6 242.9,65.2 253.5,86.0 264.1,107.2 274.7,127.1 285.3,48.2 295.9,57.9 306.5,71.2 317.1,88.4 327.6,107.1 338.2,128.6 348.8,149.1 359.4,154.2 370.0,137.5 380.6,118.8 391.2,102.5 401.8,89.4 412.4,78.8 422.9,71.6 433.5,68.9 444.1,71.1 454.7,75.4 465.3,82.8 475.9,94.4 486.5,109.3 497.1,127.3 507.6,147.8 518.2,160.7 528.8,141.6 539.4,118.8 550.0,96.1"/>
+          <polyline fill="none" stroke="var(--hand)" stroke-width="2.2" stroke-dasharray="6 4" points="10.0,117.3 20.6,97.0 31.2,79.2 41.8,64.7 52.4,54.4 62.9,49.2 73.5,48.6 84.1,51.6 94.7,58.8 105.3,70.1 115.9,84.9 126.5,102.2 137.1,121.8 147.6,142.6 158.2,154.4 168.8,138.9 179.4,115.4 190.0,90.8 200.6,67.6 211.2,48.1 221.8,32.8 232.4,22.5 242.9,17.6 253.5,19.1 264.1,24.7 274.7,35.8 285.3,62.2 295.9,65.7 306.5,72.0 317.1,80.7 327.6,91.1 338.2,103.3 348.8,117.8 359.4,133.0 370.0,149.3 380.6,161.4 391.2,151.9 401.8,136.4 412.4,120.4 422.9,105.9 433.5,93.7 444.1,84.2 454.7,76.4 465.3,71.6 475.9,71.3 486.5,75.0 497.1,82.9 507.6,94.2 518.2,109.1 528.8,127.2 539.4,146.3 550.0,155.3"/>
+          <text x="196" y="24" font-size="12" font-weight="600" fill="var(--signal)">empty</text>
+          <text x="258" y="12" font-size="12" font-weight="600" fill="var(--hand)">hand held still</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption>Real data from our first session (home desk). Each line is the average CSI over several seconds. With a hand in the path, the dips move to different subcarriers. A moving hand makes this pattern ripple over time, and that ripple is what we classify.</figcaption>
+  </figure>
+</section>
+
+<section id="system">
+  <p class="eyebrow">2 · The system</p>
+  <h2>Two boards, one laptop, four scripts</h2>
+  <div class="prose">
+    <p>The transmitter broadcasts a tiny numbered packet 100 times a second using ESP-NOW, Espressif's direct board-to-board messaging. No Wi-Fi network or password is involved. The receiver measures the CSI of each packet and streams it to the laptop over USB as one line of text. Everything after that is Python.</p>
+  </div>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 860 250" role="img" aria-label="Pipeline: transmitter board broadcasts numbered packets over the air to the receiver board, which streams CSI lines over USB to the laptop, where the live viewer and recorder read it, recordings are saved to the data folder, and the analysis script turns them into results.">
+        <defs>
+          <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+        </defs>
+        <!-- hardware row -->
+        <text x="20" y="22" font-size="11" fill="currentColor" opacity="0.6" letter-spacing="1">ON THE BOARDS</text>
+        <rect x="20" y="34" width="170" height="70" rx="6" fill="var(--surface)" stroke="currentColor"/>
+        <text x="105" y="58" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">tx board</text>
+        <text x="105" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">firmware env:tx</text>
+        <text x="105" y="92" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">USB power only</text>
+
+        <rect x="300" y="34" width="190" height="70" rx="6" fill="var(--surface)" stroke="var(--signal)" stroke-width="1.6"/>
+        <text x="395" y="58" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">rx board</text>
+        <text x="395" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">firmware env:rx</text>
+        <text x="395" y="92" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">reads CSI per packet</text>
+
+        <line x1="190" y1="69" x2="296" y2="69" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#a2)"/>
+        <text x="243" y="61" text-anchor="middle" font-size="11" fill="currentColor">over the air</text>
+        <text x="243" y="86" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.7">ch 11 · 100 Hz · seq #</text>
+
+        <line x1="490" y1="69" x2="596" y2="69" stroke="currentColor" stroke-width="1.5" marker-end="url(#a2)"/>
+        <text x="543" y="61" text-anchor="middle" font-size="11" fill="currentColor">USB serial</text>
+        <text x="543" y="86" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.7">1 text line / packet</text>
+
+        <rect x="600" y="34" width="240" height="70" rx="6" fill="var(--surface)" stroke="currentColor"/>
+        <text x="720" y="58" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">laptop</text>
+        <text x="720" y="76" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">csi_live.py · live heatmap</text>
+        <text x="720" y="92" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">record_session.py · labeled trials</text>
+
+        <!-- software row -->
+        <text x="20" y="150" font-size="11" fill="currentColor" opacity="0.6" letter-spacing="1">IN PYTHON</text>
+        <line x1="720" y1="104" x2="720" y2="158" stroke="currentColor" stroke-width="1.5" marker-end="url(#a2)"/>
+        <text x="728" y="136" font-size="11" fill="currentColor">saves</text>
+
+        <rect x="600" y="162" width="240" height="70" rx="6" fill="var(--surface)" stroke="currentColor"/>
+        <text x="720" y="186" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">data/&lt;name&gt;/&lt;session&gt;/</text>
+        <text x="720" y="204" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">csi.csv · trials.csv · meta.json</text>
+        <text x="720" y="220" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">pushed to GitHub, ~10 MB</text>
+
+        <line x1="600" y1="197" x2="494" y2="197" stroke="currentColor" stroke-width="1.5" marker-end="url(#a2)"/>
+        <text x="547" y="190" text-anchor="middle" font-size="11" fill="currentColor">reads</text>
+
+        <rect x="300" y="162" width="190" height="70" rx="6" fill="var(--surface)" stroke="currentColor"/>
+        <text x="395" y="186" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">analyze_session.py</text>
+        <text x="395" y="204" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">segment → features</text>
+        <text x="395" y="220" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">→ classifier → report</text>
+
+        <line x1="300" y1="197" x2="194" y2="197" stroke="currentColor" stroke-width="1.5" marker-end="url(#a2)"/>
+        <text x="247" y="190" text-anchor="middle" font-size="11" fill="currentColor">produces</text>
+
+        <rect x="20" y="162" width="170" height="70" rx="6" fill="var(--surface)" stroke="var(--hand)" stroke-width="1.6"/>
+        <text x="105" y="186" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">results</text>
+        <text x="105" y="204" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">accuracy, confusion</text>
+        <text x="105" y="220" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.75">analysis.png</text>
+      </svg>
+    </div>
+    <figcaption>Top row: hardware and live capture. Bottom row: everything we do afterwards on recorded data. The orange box is the goal; later, a trained model moves onto the rx board.</figcaption>
+  </figure>
+
+  <div class="grid2">
+    <div class="card">
+      <h3>Firmware (<code>firmware/</code>)</h3>
+      <p>One codebase, three roles, picked in VS Code's PlatformIO bar: <code>tx</code>, <code>rx</code>, and <code>rx_hotspot</code> (our first setup, with a phone hotspot as the transmitter). Written in C on ESP-IDF. Shared settings such as channel and packet rate live in <code>src/config.h</code>.</p>
+    </div>
+    <div class="card">
+      <h3>Tools (<code>tools/</code>)</h3>
+      <ul>
+        <li><code>csi_live.py</code>: live view, to check the rig works</li>
+        <li><code>record_session.py</code>: full-screen guided recording</li>
+        <li><code>analyze_session.py</code>: the feasibility report</li>
+        <li><code>augment.py</code>: synthetic-data experiment</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="data">
+  <p class="eyebrow">3 · The data</p>
+  <h2>What one packet looks like</h2>
+  <div class="prose">
+    <p>Every packet the receiver hears becomes one line. This one is real, from the classroom session:</p>
+  </div>
+  <pre class="line">CSI,68320,685507759,-45,11,1,0,128,00000ff40ef30cf30bf209f408f507f707f907fb08fd09ff0b000d000e0010ff10fe11…</pre>
+  <dl class="fields">
+    <dt>68320</dt><dd>sequence number. With the tx board it's the transmitter's own counter, so gaps mean lost packets.</dd>
+    <dt>685507759</dt><dd>receiver clock in microseconds</dd>
+    <dt>-45</dt><dd>RSSI: overall signal strength in dBm (−45 is strong)</dd>
+    <dt>11, 1, 0</dt><dd>radio details: data rate, packet type, a hardware flag</dd>
+    <dt>128</dt><dd>bytes of CSI that follow</dd>
+    <dt>0000 0ff4 …</dt><dd>64 subcarriers × 2 bytes (imaginary, real). We use the <em>amplitude</em>, √(real² + imag²), of the 52 subcarriers that carry signal.</dd>
+  </dl>
+  <div class="prose">
+    <p>The recorder adds a <strong>label</strong> to each line for what the person was doing at that moment, such as <code>swipe</code>, <code>rest</code> or <code>empty</code>, plus a trial number. A 5-minute session is about 30,000 lines.</p>
+  </div>
+
+  <h3 style="margin-top:0.8rem">How a session is recorded</h3>
+  <ol class="steps">
+    <li><strong>Room baseline:</strong> 15 s of sitting still. This tells us what "nothing happening" looks like in this room today.</li>
+    <li><strong>Held hand × 3:</strong> move a hand into the line, freeze for 8 s, take it out. This tests whether a hand that isn't moving can be detected at all.</li>
+    <li><strong>32 gesture trials</strong> in random order: 8 each of swipe, push, circle and "stay still". Each trial is 2 s yellow (get ready), 2 s green (do it once), then 2 s gray (rest, with a ✓ or ⚠ check of whether motion was seen).</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Gesture</th><th>Movement relative to the tx–rx line</th><th>What it does to the signal</th></tr></thead>
+      <tbody>
+        <tr><td>Swipe</td><td>Crosses the line once, sideways</td><td>One sharp disturbance</td></tr>
+        <tr><td>Push</td><td>Hand <em>in</em> the line, toward the rx antenna and back</td><td>The line stays blocked, with a slow shift</td></tr>
+        <tr><td>Circle</td><td>One circle centered on the line</td><td>Crosses it twice per loop, so a repeating ripple</td></tr>
+        <tr><td>Stay still</td><td>Hand in lap</td><td>Flat: the control class</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="processing">
+  <p class="eyebrow">4 · From packets to gestures</p>
+  <h2>Five steps, and the first four need no machine learning</h2>
+  <ol class="steps">
+    <li><strong>Amplitude.</strong> Turn each packet's 64 complex numbers into 52 strengths, dropping the empty guard bands.</li>
+    <li><strong>Normalize each packet.</strong> The radio's automatic gain control (AGC) rescales whole packets up and down. Dividing each packet by its own average removes that and keeps only the <em>shape</em> across frequencies.</li>
+    <li><strong>Motion score.</strong> For each subcarrier, how much has it varied over the last 20 packets (0.2 s)? Average that across subcarriers to get one number per packet: low when still, high when something moves.</li>
+    <li><strong>Find the gesture.</strong> Track the room's quiet level and flag any stretch where the motion score rises well above it for at least 0.15–0.3 s. This cuts a 2-second window starting where the hand actually moved, not when the screen turned green. People react 0.2–2 s late, and lining up on real onset raised accuracy from 75% to 88%.</li>
+    <li><strong>Classify.</strong> Summarize each window into 36 numbers (how motion rises and falls over time, which frequency bands moved, how periodic it is) and train a classifier: random forest, logistic regression or k-nearest-neighbors. Later this becomes a small neural network on the raw window.</li>
+  </ol>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 640 175" role="img" aria-label="36 seconds of the motion score from the classroom session: it spikes during push, circle and swipe trials and stays flat during the stay-still trial.">
+        <g fill="currentColor" font-size="11">
+          <rect x="27" y="14" width="35" height="122" fill="var(--signal)" opacity="0.13"/>
+          <rect x="132" y="14" width="34" height="122" fill="var(--signal)" opacity="0.13"/>
+          <rect x="236" y="14" width="34" height="122" fill="var(--signal)" opacity="0.13"/>
+          <rect x="340" y="14" width="34" height="122" fill="var(--signal)" opacity="0.13"/>
+          <rect x="445" y="14" width="34" height="122" fill="currentColor" opacity="0.08"/>
+          <rect x="548" y="14" width="35" height="122" fill="var(--signal)" opacity="0.13"/>
+          <text x="44" y="10" text-anchor="middle">push</text>
+          <text x="149" y="10" text-anchor="middle">circle</text>
+          <text x="253" y="10" text-anchor="middle">swipe</text>
+          <text x="357" y="10" text-anchor="middle">swipe</text>
+          <text x="462" y="10" text-anchor="middle">still</text>
+          <text x="565" y="10" text-anchor="middle">swipe</text>
+          <line x1="10" y1="136" x2="630" y2="136" stroke="currentColor" opacity="0.35"/>
+          <text x="10" y="156">0 s</text>
+          <text x="630" y="156" text-anchor="end">36 s</text>
+          <text x="320" y="170" text-anchor="middle" opacity="0.75">time; shaded = green "go" window; motion score (line)</text>
+        </g>
+        <polyline fill="none" stroke="var(--hand)" stroke-width="1.6" points="10,103 12,58 13,74 14,106 16,116 18,116 20,117 21,120 21,115 22,109 24,108 26,103 27,106 29,100 30,94 31,95 32,104 34,87 35,75 37,88 38,107 38,98 40,66 41,80 42,96 44,74 46,67 47,100 49,108 50,99 51,91 52,84 55,93 56,101 57,108 58,120 59,109 60,85 61,87 65,77 67,52 68,75 69,104 70,119 71,106 72,98 73,102 75,106 77,115 78,116 79,116 80,115 82,110 83,112 85,111 86,111 87,113 88,113 89,112 90,112 92,110 94,107 95,101 96,105 97,110 98,109 100,110 102,109 103,110 105,111 107,112 108,112 110,111 112,111 113,111 114,110 115,109 116,108 118,111 119,111 120,111 121,110 122,104 125,85 126,74 127,71 129,79 130,52 131,63 133,104 135,110 136,110 138,108 139,110 140,101 141,53 142,45 143,72 144,71 147,39 148,58 149,72 150,77 151,77 152,101 155,99 156,97 157,83 158,58 159,59 161,51 162,72 163,75 166,73 168,106 169,118 171,117 172,116 172,114 173,114 175,100 177,43 179,40 180,51 182,69 183,65 185,85 186,113 188,113 189,115 190,117 191,118 193,117 194,117 196,117 196,110 197,110 199,117 201,118 203,109 204,101 205,112 206,114 207,113 208,117 209,117 210,110 212,103 213,104 215,118 216,120 217,119 219,119 220,119 222,120 223,120 226,111 227,109 229,110 229,111 230,112 231,114 233,110 234,106 237,112 239,117 241,118 242,117 244,114 246,108 247,109 249,108 250,106 252,107 253,105 254,84 255,47 256,68 257,105 259,90 260,87 262,91 263,89 264,95 266,90 267,76 268,74 270,94 271,99 273,95 274,105 275,92 276,86 277,85 279,85 280,85 281,101 282,96 284,95 285,87 286,83 288,87 289,104 290,115 291,113 292,109 294,109 296,108 298,103 298,114 300,123 301,121 302,118 303,118 306,121 308,122 309,123 311,123 312,122 312,122 314,120 315,117 316,115 318,115 319,110 320,113 321,120 323,121 324,124 325,120 327,115 329,114 330,116 331,115 332,113 333,112 334,115 337,116 338,114 339,115 340,115 341,115 343,112 344,110 346,98 348,82 349,95 350,106 352,108 353,99 354,100 356,87 358,78 359,98 360,94 362,85 363,72 364,70 366,89 368,102 369,111 370,107 371,95 372,103 373,110 374,107 377,97 378,88 379,100 380,96 382,91 383,94 384,80 387,92 388,107 389,111 390,117 392,123 394,123 395,121 397,121 398,123 399,124 400,124 401,124 402,124 404,123 405,121 408,121 409,123 411,124 412,124 413,124 415,124 416,123 417,121 418,121 420,123 421,124 421,123 423,123 424,121 426,120 428,120 429,120 429,121 431,120 432,120 434,122 436,124 438,124 439,123 440,122 441,122 442,122 443,122 446,122 447,121 448,120 449,121 451,120 453,116 455,116 456,117 458,122 460,121 461,119 462,118 464,121 465,119 466,116 467,116 468,117 469,117 470,119 471,122 472,121 473,119 475,118 477,119 479,120 481,118 482,118 483,117 484,117 485,118 487,119 488,119 490,118 492,118 493,118 494,121 494,121 496,120 498,120 499,120 501,120 503,119 504,116 505,110 506,114 508,113 509,110 510,111 511,115 512,118 514,122 516,119 517,116 518,115 519,115 521,114 521,115 523,110 525,115 526,120 528,121 530,122 531,122 532,121 533,120 535,114 536,96 537,91 539,99 541,108 544,110 545,107 546,108 547,112 549,113 550,113 551,111 552,110 554,106 555,102 556,101 559,96 561,88 563,102 564,111 567,97 569,82 571,70 573,81 575,102 576,99 578,97 580,104 582,108 584,106 585,107 588,107 589,106 591,107 593,107 595,106 597,100 599,95 601,99 603,89 604,93 606,94 609,75 611,89 613,107 615,120 617,121 620,119 622,119 624,120 626,121 627,119 629,120"/>
+      </svg>
+    </div>
+    <figcaption>Real motion score from the classroom session. It spikes in every gesture window and stays flat in the "still" one. Notice the smaller bumps just after each gesture: that's the arm returning to the lap. Telling those apart from real gestures is part of the job.</figcaption>
+  </figure>
+</section>
+
+<section id="results">
+  <p class="eyebrow">5 · Results so far</p>
+  <h2>Works well within a session, drops across sessions</h2>
+  <div class="prose">
+    <p>Two sessions so far, both by Jack with a phone hotspot as the transmitter. "Within a session" means we train on all trials but one, test on the one left out, and repeat for every trial. Chance is 33% for 3 gestures and 25% with "still" added.</p>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Measure</th><th>Home desk</th><th>Classroom, half full (34 cm)</th></tr></thead>
+      <tbody>
+        <tr><td>Detect motion vs. still (AUC, 1.0 = perfect)</td><td class="num">0.95</td><td class="num good">0.99</td></tr>
+        <tr><td>Motion during gestures vs. still</td><td class="num">1.8×</td><td class="num good">3.3×</td></tr>
+        <tr><td>3 gestures, within session</td><td class="num">71%</td><td class="num good">88%</td></tr>
+        <tr><td>4 classes incl. still, within session</td><td class="num">81%</td><td class="num good">94%</td></tr>
+        <tr><td>Train on one session → test on the other (3 gestures)</td><td class="num bad" colspan="2">54–58%</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="callout">
+    <h3>The open problem: moving between sessions</h3>
+    <p>A model trained in one session drops from ~88% to ~55% in another. The room, distance, timing and hand placement all differed between our two sessions, and each of those shifts the "fixed" paths in the first figure. Synthetic data that imitated room changes didn't help yet, with only two sessions. Our plan is to remove variation we control first (same rig, same distance, same transmitter), then collect many sessions and test train-on-some, test-on-others.</p>
+  </div>
+  <div class="prose">
+    <p>Two encouraging findings: being closer (34 cm) made the hand's effect much stronger than the busy room around it, and the visual recorder made our timing much tighter.</p>
+  </div>
+</section>
+
+<section id="problems">
+  <p class="eyebrow">6 · What we fixed</p>
+  <h2>The main problems so far</h2>
+  <div class="prose"><p>The full list, with causes and numbers, is in <code>docs/project_log.md</code>. That file is our source for the report, so add to it when you hit something.</p></div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Problem</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr><td>Only ~40 of 100 packets/s reached the laptop</td><td>Buffered USB driver on the board: full 100/s</td></tr>
+        <tr><td>Uploads failed mid-flash on Windows</td><td><code>--no-stub</code> upload setting (already in the repo)</td></tr>
+        <tr><td>Build failed because the folder path had spaces</td><td>Keep the repo in a path with no spaces</td></tr>
+        <tr><td>Recording cues were beeps nobody could hear; reactions came 0.2–2 s late</td><td>Full-screen color recorder, plus cutting windows at detected motion onset</td></tr>
+        <tr><td>Radio gain jumps between packets</td><td>Normalize each packet</td></tr>
+        <tr><td>Baseline motion drifts over a session</td><td>Adaptive threshold that tracks the room's quiet level</td></tr>
+        <tr><td>Phone transmitter varies on its own</td><td>Dedicated ESP32 transmitter with fixed rate, power and channel</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="next">
+  <p class="eyebrow">7 · Next steps</p>
+  <h2>Where we're going</h2>
+  <ol class="steps">
+    <li><strong>Build the rig.</strong> A 3D-printed fixture holds both boards and antennas at a fixed 34 cm and marks where the hand goes. It's being designed now.</li>
+    <li><strong>Bring up the two-board link.</strong> The tx firmware is tested (100 packets/s, no errors). The rx firmware builds but hasn't heard a real transmitter yet.</li>
+    <li><strong>Collect data, everyone.</strong> 3–4 sessions each, different times and rooms, all on the same rig.</li>
+    <li><strong>Re-test across sessions.</strong> Train on some sessions, test on unseen ones. This is the number that matters for the report.</li>
+    <li><strong>Train a small neural network</strong> (1D CNN) on the raw windows, then fit it onto the rx board and run it live. That's the "embedded" in Embedded ML.</li>
+  </ol>
+</section>
+
+<section id="meeting">
+  <p class="eyebrow">8 · For the 5 pm meeting</p>
+  <h2>What each person needs</h2>
+  <div class="grid2">
+    <div class="card">
+      <h3>Before / at the meeting</h3>
+      <ul>
+        <li>Send Jack your GitHub username to get push access</li>
+        <li>Clone <span class="mono">github.com/jack-temko/eecs635-final-project</span> into a folder path <strong>with no spaces</strong></li>
+        <li>Install VS Code + PlatformIO and Python, then run <code>python -m pip install -r tools/requirements.txt</code></li>
+        <li>Try the recorder without hardware: <code>python tools/record_session.py --demo</code></li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Decisions to make together</h3>
+      <ul>
+        <li>Who flashes and tests the two-board link first</li>
+        <li>Recording schedule: who, when, which rooms</li>
+        <li>Who owns the model (CNN + on-device) vs. the data and analysis</li>
+        <li>Whether to add direction-dependent gestures (e.g. swipe left vs. right) later, which would need more receivers</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="glossary">
+  <p class="eyebrow">9 · Glossary</p>
+  <h2>Terms you'll hear</h2>
+  <dl class="glossary">
+    <dt>CSI</dt><dd>Channel State Information: how strongly (and with what phase) each subcarrier of a packet arrived.</dd>
+    <dt>Subcarrier</dt><dd>One of 64 narrow frequency slices inside a 20 MHz Wi-Fi channel. 52 carry data.</dd>
+    <dt>Multipath</dt><dd>The signal reaching the receiver along several paths (direct, walls, hand) that add up or cancel.</dd>
+    <dt>RSSI</dt><dd>Overall received signal strength, in dBm. Closer to 0 is stronger.</dd>
+    <dt>ESP-NOW</dt><dd>Espressif's direct board-to-board messaging; no router or network needed.</dd>
+    <dt>AGC</dt><dd>Automatic gain control: the radio's own volume knob, which we normalize away.</dd>
+    <dt>Motion score</dt><dd>Our single number per packet for "how much is the signal changing right now".</dd>
+    <dt>Onset</dt><dd>The moment motion actually starts, found automatically from the motion score.</dd>
+    <dt>Session</dt><dd>One ~5-minute recording by one person, in one place, at one time.</dd>
+    <dt>Cross-session</dt><dd>Training on some sessions and testing on a different one: the honest test of whether the model generalizes.</dd>
+    <dt>Leave-one-out</dt><dd>Testing on one trial at a time while training on all the others, repeated for every trial.</dd>
+  </dl>
+</section>
+
+<footer>
+  Repo: github.com/jack-temko/eecs635-final-project · Detailed log: docs/project_log.md · Setup steps: README.md
+</footer>
+
+</div>

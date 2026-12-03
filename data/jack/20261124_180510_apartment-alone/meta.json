@@ -1,0 +1,124 @@
+{
+  "person": "Jack",
+  "location": "apartment, alone",
+  "transmitter": "Phone hotspot",
+  "distance_cm": 34,
+  "notes": "",
+  "reps": 16,
+  "other_s": 45,
+  "port": "COM11",
+  "demo": false,
+  "start_time": "2026-11-24 18:05:10",
+  "gesture_set": "music-v1",
+  "gestures": {
+    "swipe": {
+      "name": "SWIPE",
+      "how": "One smooth pass along the line, end to end",
+      "action": "next track"
+    },
+    "swipe_back": {
+      "name": "SWIPE + BACK",
+      "how": "Along the line and straight back - don't pause at the turn",
+      "action": "previous track"
+    },
+    "palm": {
+      "name": "PALM",
+      "how": "Open palm into the middle of the line, hold it still, then take it away",
+      "action": "pause / resume"
+    },
+    "none": {
+      "name": "STAY STILL",
+      "how": "Hands in your lap, don't move",
+      "action": "control"
+    }
+  },
+  "paces": {
+    "swipe": [
+      {
+        "name": "fast",
+        "go_s": 1.5,
+        "tip": ""
+      },
+      {
+        "name": "normal",
+        "go_s": 2.5,
+        "tip": ""
+      },
+      {
+        "name": "slow",
+        "go_s": 3.5,
+        "tip": ""
+      }
+    ],
+    "swipe_back": [
+      {
+        "name": "fast",
+        "go_s": 2.0,
+        "tip": ""
+      },
+      {
+        "name": "normal",
+        "go_s": 3.0,
+        "tip": ""
+      },
+      {
+        "name": "slow",
+        "go_s": 4.0,
+        "tip": ""
+      }
+    ],
+    "palm": [
+      {
+        "name": "short",
+        "go_s": 2.5,
+        "tip": "hold ~1 s"
+      },
+      {
+        "name": "medium",
+        "go_s": 3.5,
+        "tip": "hold ~2 s"
+      },
+      {
+        "name": "long",
+        "go_s": 4.5,
+        "tip": "hold ~3 s"
+      }
+    ],
+    "none": [
+      {
+        "name": "short",
+        "go_s": 2.0,
+        "tip": ""
+      },
+      {
+        "name": "medium",
+        "go_s": 3.0,
+        "tip": ""
+      },
+      {
+        "name": "long",
+        "go_s": 4.0,
+        "tip": ""
+      }
+    ]
+  },
+  "timing": {
+    "ready_s": 0,
+    "rest_s": 2.0,
+    "baseline_s": 10
+  },
+  "order": "blocked by gesture, gesture and pace order shuffled per session",
+  "end_time": "2026-11-24 18:13:26",
+  "packets": 24880,
+  "csi_mode": "L-LTF 20 MHz",
+  "packet_types": {
+    "L-LTF 20 MHz": 24882
+  },
+  "ok_trials": {
+    "swipe_back": 16,
+    "palm": 16,
+    "none": 16,
+    "swipe": 16
+  },
+  "redo_or_aborted": 0
+}

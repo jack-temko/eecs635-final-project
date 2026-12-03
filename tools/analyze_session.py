@@ -14,11 +14,15 @@ Figures are saved inside each session folder (or next to the old csv).
 """
 
 import csv
+import collections
 import json
 import os
 import sys
 
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import csi_format  # noqa: E402
 import matplotlib
 
 matplotlib.use("Agg")
@@ -31,13 +35,20 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import LeaveOneOut, cross_val_predict
 from sklearn.metrics import roc_auc_score, confusion_matrix
 
-VALID = np.r_[1:27, 38:64]          # L-LTF data subcarriers (nulls dropped)
-GESTURES = ["swipe", "push", "circle"]
+# Gesture sets, picked per session from meta.json "gesture_set" (sessions without one are v0).
+GESTURE_SETS = {
+    "v0": dict(gestures=["swipe", "push", "circle"], win_s=2.0),
+    "music-v1": dict(gestures=["swipe", "swipe_back", "palm"], win_s=4.0),
+    # v2: every gesture starts and ends in the lap (reach in + drop back), so windows are longer
+    "music-v2": dict(gestures=["swipe", "swipe_back", "palm"], win_s=5.0),
+}
+GESTURES = GESTURE_SETS["v0"]["gestures"]   # defaults for old callers
 CLASSES = GESTURES + ["none"]
 ROLL = 20                            # packets in rolling-std motion score
-WIN_S = 2.0                          # analysis window length
+WIN_S = 2.0                          # default analysis window (per session: s.win_s)
 COLORS = {"empty": "#cccccc", "hold": "#f4a261", "swipe": "#2a9d8f", "push": "#e76f51",
-          "circle": "#6a4c93", "none": "#8ab17d"}
+          "circle": "#6a4c93", "none": "#8ab17d", "swipe_back": "#e76f51", "palm": "#f4a261",
+          "other": "#9d4edd"}
 
 
 # ================================================================== loading
@@ -54,25 +65,36 @@ class Session:
             self.dir, csv_path, self.meta = os.path.dirname(path), path, {}
             self.name = os.path.splitext(os.path.basename(path))[0]
             self.fig_path = path.rsplit(".", 1)[0] + "_analysis.png"
+        self.gesture_set = self.meta.get("gesture_set", "v0")
+        gset = GESTURE_SETS.get(self.gesture_set, GESTURE_SETS["v0"])
+        self.gestures = gset["gestures"]
+        self.classes = self.gestures + ["none"]
+        self.win_s = gset["win_s"]
 
-        t, label, trial, rssi, amp, bad = [], [], [], [], [], 0
+        rows, bad = [], 0
         with open(csv_path) as f:
             for row in csv.DictReader(f):
+                raw = csi_format.decode_hex(row["data"])
                 try:
-                    raw = np.frombuffer(bytes.fromhex(row["data"] or ""), np.int8).astype(np.float32)
-                    r = int(row["rssi"])
-                    tr = int(row["trial"])
+                    r, tr, ht = int(row["rssi"]), int(row["trial"]), float(row["host_time"])
                 except (ValueError, TypeError):
+                    raw = None
+                if raw is None:
                     bad += 1
                     continue
-                if raw.size < 128:
-                    bad += 1
-                    continue
-                t.append(float(row["host_time"]))
-                label.append(row["label"])
-                trial.append(tr)
-                rssi.append(r)
-                amp.append(np.hypot(raw[1:128:2], raw[0:128:2])[VALID])
+                rows.append((ht, row["label"], tr, r, raw))
+        # A session can mix packet types (e.g. a phone hotspot's beacons vs. its
+        # ping replies); keep the most common one so every row has the same columns.
+        lengths = collections.Counter(len(x[4]) for x in rows)
+        self.n_bytes = lengths.most_common(1)[0][0]
+        self.mode = csi_format.mode_name(self.n_bytes)
+        self.other_mode = len(rows) - lengths[self.n_bytes]
+        rows = [x for x in rows if len(x[4]) == self.n_bytes]
+        t = [x[0] for x in rows]
+        label = [x[1] for x in rows]
+        trial = [x[2] for x in rows]
+        rssi = [x[3] for x in rows]
+        amp = [csi_format.amplitudes(x[4]) for x in rows]
         self.bad = bad
         self.t0 = t[0]
         self.t = np.array(t) - self.t0
@@ -95,7 +117,7 @@ class Session:
     def _build_trials(self):
         """One record per gesture/none trial: go window, ready (pre-GO) window, label."""
         out = []
-        for g in CLASSES:
+        for g in self.classes:
             for tr in np.unique(self.trial[self.label == g]):
                 if self.status.get(tr, "ok") != "ok":
                     continue
@@ -106,6 +128,16 @@ class Session:
                 out.append(dict(label=g, trial=int(tr), go_start=self.t[go[0]], go_end=self.t[go[-1]],
                                 ready=ready if ready.size >= 20 else
                                 np.flatnonzero((self.t >= self.t[go[0]] - 1.5) & (self.t < self.t[go[0]]))))
+        # Free-movement phase ("other"): cut into windows as non-gesture examples,
+        # at most as many as one gesture has trials so classes stay balanced.
+        n_max = max([sum(o["label"] == g for o in out) for g in self.gestures] + [1])
+        k = 0
+        for a, b in self.segments("other"):
+            t = self.t[a] + 0.5
+            while t + self.win_s <= self.t[b - 1] and k < n_max:
+                out.append(dict(label="other", trial=-1 - k, go_start=t, go_end=t + self.win_s, ready=None))
+                t += self.win_s
+                k += 1
         return sorted(out, key=lambda r: r["go_start"])
 
     def idx(self, t0, t1):
@@ -121,7 +153,8 @@ class Session:
     def title(self):
         m = self.meta
         if m:
-            return f"{m.get('location', self.name)} ({m.get('distance_cm', '?')} cm, {m.get('person', '')})"
+            dist = m.get("distance_cm")
+            return f"{m.get('location', self.name)} ({f'{dist} cm' if dist else 'distance ?'}, {m.get('person', '')})"
         return self.name
 
 
@@ -140,6 +173,8 @@ def find_onset(s, tr):
     first run above threshold lasting >= 0.15 s, searched from 0.3 s before GO to 1 s after it.
     Returns (onset_time or None, threshold).
     """
+    if tr.get("ready") is None:
+        return None, None          # free-movement windows have no cue to align to
     q = s.motion[tr["ready"]]
     floor = np.median(q)
     thr = max(floor + 4 * np.median(np.abs(q - floor)), 1.4 * floor)
@@ -208,7 +243,7 @@ def window_features(s, aligned):
         start = tr["go_start"]
         if aligned and tr.get("onset") is not None:
             start = tr["onset"] - 0.2
-        i = s.idx(start, start + WIN_S)
+        i = s.idx(start, start + s.win_s)
         X.append(features(s.amp[i], s.motion[i]))
         y.append(tr["label"])
     return np.stack(X), np.array(y)
@@ -232,6 +267,8 @@ def loo(X, y):
 # ================================================================ analysis
 def analyze(s):
     print(f"\n{'=' * 78}\n{s.title()}\n{'=' * 78}")
+    print(f"{s.mode}, {s.amp.shape[1]} subcarriers"
+          + (f" ({s.other_mode} packets of another type ignored)" if s.other_mode else ""))
     print(f"{len(s.t)} packets, {s.t[-1]:.0f} s, {s.rate:.0f} pkt/s, RSSI median {np.median(s.rssi):.0f} dBm"
           + (f", {s.bad} corrupted rows skipped" if s.bad else "")
           + (f", {sum(v != 'ok' for v in s.status.values())} redo/aborted trials excluded" if s.status else ""))
@@ -240,10 +277,10 @@ def analyze(s):
     # ---- 1. detection (beep-aligned GO windows vs still windows)
     still = []
     for a, b in s.segments("empty"):
-        for k in range(a, b - int(WIN_S * s.rate), int(WIN_S * s.rate)):
-            still.append(s.idx(s.t[k], s.t[k] + WIN_S))
+        for k in range(a, b - int(s.win_s * s.rate), int(s.win_s * s.rate)):
+            still.append(s.idx(s.t[k], s.t[k] + s.win_s))
     pos = [np.percentile(s.motion[s.idx(tr["go_start"], tr["go_end"] + 0.5)], 90)
-           for tr in s.trials if tr["label"] != "none"]
+           for tr in s.trials if tr["label"] in s.gestures]
     neg = ([np.percentile(s.motion[s.idx(tr["go_start"], tr["go_end"] + 0.5)], 90)
             for tr in s.trials if tr["label"] == "none"] + [np.percentile(s.motion[i], 90) for i in still])
     y = np.r_[np.ones(len(pos)), np.zeros(len(neg))]
@@ -257,7 +294,7 @@ def analyze(s):
     # ---- 2. segmentation without labels
     for tr in s.trials:
         tr["onset"], tr["thr"] = find_onset(s, tr)
-    g_on = [tr for tr in s.trials if tr["label"] != "none"]
+    g_on = [tr for tr in s.trials if tr["label"] in s.gestures]
     n_on = [tr for tr in s.trials if tr["label"] == "none"]
     hit = sum(tr["onset"] is not None for tr in g_on)
     fa = sum(tr["onset"] is not None for tr in n_on)
@@ -267,17 +304,18 @@ def analyze(s):
           f"reaction time after GO: median {np.median(lat):.2f} s, range {min(lat):.2f}..{max(lat):.2f} s")
     events, floor = detect_events(s)
     g_start = s.trials[0]["go_start"] - 3 if s.trials else 0
-    ev_g = [e for e in events if e[0] >= g_start]
+    other_spans = [(s.t[a], s.t[b - 1]) for a, b in s.segments("other")]
+    ev_g = [e for e in events if e[0] >= g_start and not any(a - 1 <= e[0] <= b + 1 for a, b in other_spans)]
     matched_tr, matched_ev = set(), 0
     for e in ev_g:
         m = [tr["trial"] for tr in s.trials if e[0] < tr["go_end"] + 1.0 and e[1] > tr["go_start"] - 0.3]
         lab = [tr["label"] for tr in s.trials if tr["trial"] in m]
-        if any(l != "none" for l in lab):
+        if any(l in s.gestures for l in lab):
             matched_ev += 1
         matched_tr.update(m)
     recall = sum(tr["trial"] in matched_tr for tr in g_on) / max(1, len(g_on))
     none_fa = sum(tr["trial"] in matched_tr for tr in n_on)
-    print(f"   label-free stream detector: {len(ev_g)} events in the gesture phase; "
+    print(f"   label-free stream detector: {len(ev_g)} events in the gesture phase (free movement excluded); "
           f"{recall:.0%} of gestures caught, {matched_ev}/{len(ev_g)} events overlap a gesture, "
           f"{none_fa}/{len(n_on)} still trials triggered")
     out["seg_hit"], out["stream_recall"] = hit / max(1, len(g_on)), recall
@@ -290,30 +328,37 @@ def analyze(s):
     base = s.amp[empty].mean(0)
     chunks = [s.amp[empty[i:i + n1]].mean(0) for i in range(0, len(empty) - n1, n1)]
     noise = np.median([np.linalg.norm(a - b) for i, a in enumerate(chunks) for b in chunks[i + 1:]])
-    holds = [(a, b) for a, b in s.segments("hold")]
-    hold_d = [np.linalg.norm(s.amp[a + n1:b].mean(0) - base) for a, b in holds]
-    rest_d = [np.linalg.norm(s.amp[a + n1:b].mean(0) - base) for a, b in s.segments("rest") if b - a > 2 * n1]
-    print(f"\n3. STATIC HAND  held hand moves the profile {np.mean(hold_d) / noise:.1f}x baseline noise "
-          f"(rest periods drift {np.median(rest_d) / noise:.1f}x)")
-    out["static"] = np.mean(hold_d) / noise
+    holds = [(a, b) for a, b in s.segments("hold")] if s.gesture_set == "v0" else []
+    if holds:
+        hold_d = [np.linalg.norm(s.amp[a + n1:b].mean(0) - base) for a, b in holds]
+        rest_d = [np.linalg.norm(s.amp[a + n1:b].mean(0) - base) for a, b in s.segments("rest") if b - a > 2 * n1]
+        print(f"\n3. STATIC HAND  held hand moves the profile {np.mean(hold_d) / noise:.1f}x baseline noise "
+              f"(rest periods drift {np.median(rest_d) / noise:.1f}x)")
+        out["static"] = np.mean(hold_d) / noise
+    else:
+        print("\n3. STATIC HAND  no separate held-hand phase in this session (palm is classified below)")
     out["base"], out["holds"] = base, holds
 
     # ---- 4. classification
     print("\n4. CLASSIFICATION (leave-one-trial-out)       logreg  kNN-3  forest")
+    tasks = [(f"{len(s.gestures)} gestures", s.gestures), ("+ none", s.classes)]
+    if any(tr["label"] == "other" for tr in s.trials):
+        tasks.append(("+ none + other", s.classes + ["other"]))
     for aligned in (False, True):
         X, y = window_features(s, aligned)
-        for task, cls in (("3 gestures", GESTURES), ("4 classes", CLASSES)):
+        for task, cls in tasks:
             m = np.isin(y, cls)
             r = loo(X[m], y[m])
             tag = "onset-aligned" if aligned else "beep-aligned "
-            print(f"   {tag} {task:10s} (chance {1 / len(cls):.0%})   "
+            print(f"   {tag} {task:15s} (chance {1 / len(cls):.0%})   "
                   + "  ".join(f"{r[k][0]:5.0%}" for k in MODELS))
             out[(aligned, task)] = r
     Xa, ya = window_features(s, True)
-    m = np.isin(ya, GESTURES)
-    best = max(MODELS, key=lambda k: out[(True, "3 gestures")][k][0])
-    acc3, pred = out[(True, "3 gestures")][best]
-    out["cm"] = confusion_matrix(ya[m], pred, labels=GESTURES)
+    m = np.isin(ya, s.gestures)
+    key = (True, tasks[0][0])
+    best = max(MODELS, key=lambda k: out[key][k][0])
+    acc3, pred = out[key][best]
+    out["cm"] = confusion_matrix(ya[m], pred, labels=s.gestures)
     out["cm_name"] = f"{best}, {acc3:.0%}"
     plot(s, out)
     return out
@@ -321,6 +366,12 @@ def analyze(s):
 
 def cross_session(sessions):
     print(f"\n{'=' * 78}\nCROSS-SESSION (train on one, test on another; onset-aligned)\n{'=' * 78}")
+    sets = {s.gesture_set for s in sessions}
+    if len(sets) > 1:
+        print(f"   sessions use different gesture sets ({', '.join(sorted(sets))}); "
+              "run cross-session on sessions from one set only")
+        return
+    GESTURES, CLASSES = sessions[0].gestures, sessions[0].classes
     data = [window_features(s, True) for s in sessions]
     print(f"   {'train -> test':55s} 3-gest  4-class   (logreg / kNN-3 / forest)")
     for i, (Xi, yi) in enumerate(data):
@@ -377,16 +428,16 @@ def plot(s, out):
               ncol=7, loc="upper left", fontsize=8)
     ax.set_title(f"{s.title()}: motion score, labeled periods, label-free detector events")
 
-    for j, g in enumerate(CLASSES):
+    for j, g in enumerate(s.classes):
         ax = fig.add_subplot(gs[1, j])
         trs = [tr for tr in s.trials if tr["label"] == g]
         if not trs:
             continue
         tr = trs[len(trs) // 2]
         st = tr["onset"] - 0.2 if tr.get("onset") is not None else tr["go_start"]
-        w = s.amp[s.idx(st, st + WIN_S)]
+        w = s.amp[s.idx(st, st + s.win_s)]
         ax.imshow((w - w[:10].mean(0)).T, aspect="auto", origin="lower", cmap="RdBu_r",
-                  vmin=-0.4, vmax=0.4, extent=[0, WIN_S, 0, w.shape[1]])
+                  vmin=-0.4, vmax=0.4, extent=[0, s.win_s, 0, w.shape[1]])
         ax.set_title(f"{g} (trial {tr['trial']}{', onset-aligned' if tr.get('onset') is not None else ''})",
                      fontsize=9)
         ax.set_xlabel("s")
@@ -394,13 +445,13 @@ def plot(s, out):
             ax.set_ylabel("subcarrier\n(change vs start)")
 
     ax = fig.add_subplot(gs[2, 0:2])
-    x = np.linspace(0, WIN_S, 50)
-    for g in CLASSES:
+    x = np.linspace(0, s.win_s, 50)
+    for g in s.classes:
         P = []
         for tr in s.trials:
             if tr["label"] == g:
                 st = tr["onset"] - 0.2 if tr.get("onset") is not None else tr["go_start"]
-                P.append(resample(s.motion[s.idx(st, st + WIN_S)], 50))
+                P.append(resample(s.motion[s.idx(st, st + s.win_s)], 50))
         P = np.stack(P)
         ax.plot(x, P.mean(0), label=g, color=COLORS[g])
         ax.fill_between(x, P.mean(0) - P.std(0), P.mean(0) + P.std(0), color=COLORS[g], alpha=0.15)
@@ -413,6 +464,10 @@ def plot(s, out):
     n1 = int(s.rate)
     for k, (a, b) in enumerate(out["holds"]):
         ax.plot(s.amp[a + n1:b].mean(0), label=f"hold {k + 1}", alpha=0.8)
+    palms = [tr for tr in s.trials if tr["label"] == "palm"]
+    for k, tr in enumerate(palms[:4]):   # middle of the go window = hand held still
+        mid = (tr["go_start"] + tr["go_end"]) / 2
+        ax.plot(s.amp[s.idx(mid - 0.3, mid + 0.3)].mean(0), label=f"palm {tr['trial']}", alpha=0.8)
     ax.set_title("Static hand: amplitude profile")
     ax.set_xlabel("subcarrier")
     ax.legend(fontsize=7)
@@ -422,11 +477,11 @@ def plot(s, out):
     ax.imshow(cm, cmap="Blues")
     for (i, j), v in np.ndenumerate(cm):
         ax.text(j, i, v, ha="center", va="center")
-    ax.set_xticks(range(3), GESTURES)
-    ax.set_yticks(range(3), GESTURES)
+    ax.set_xticks(range(len(s.gestures)), s.gestures)
+    ax.set_yticks(range(len(s.gestures)), s.gestures)
     ax.set_xlabel("predicted")
     ax.set_ylabel("true")
-    ax.set_title(f"3-gesture confusion ({out['cm_name']})")
+    ax.set_title(f"{len(s.gestures)}-gesture confusion ({out['cm_name']})")
     fig.tight_layout()
     fig.savefig(s.fig_path, dpi=90)
     plt.close(fig)

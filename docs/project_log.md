@@ -40,6 +40,10 @@ Newest entries go at the bottom of each section. Dates are when the work was don
 | 22 | 2026-11-24 | Motion level spiked with nobody moving | A desk fan was running near the setup | Fan off. Recording checklist: no fans, AC or heater vents near the rig | Fixed |
 | 21 | 2026-11-24 | USB output caps at ~100 CSI lines/s (~30 KB/s of hex text) | Found via sequence numbers: in the classroom session the board received ~320 matching frames/s from the hotspot but only 100/s reached the laptop. The extra frames are the hotspot's other traffic, which the CSI engine sees before MAC filtering | Fine at 100 Hz L-LTF, but 40 MHz lines are 3× longer and would cap at ~35/s. Fix: compact binary framing (or base64) instead of hex text, and/or forward only the transmitter's packets | Open; needed before 40 MHz tests |
 | 16 | 2026-11-24 | Held-hand (static presence) signal weaker in busy classroom | Rest-period drift is almost as large as the held-hand change (6.5× vs 6.0× baseline noise); hand placement differed between holds | Open — needs marked hand position on a rig | Open |
+| 23 | 2026-11-24 | Recorder crashed mid-session ("ClearCommError failed") when the USB link dropped; the session was lost | Serial exceptions killed the reader thread; the UI kept running with no data | Reader re-opens the port every second until the board is back; recorder auto-pauses after 2 s with no data; status bar shows "USB DISCONNECTED"; trials.csv now logs packet rate per trial | Tested with a simulated drop: reconnects and keeps counting |
+| 24 | 2026-11-24 | Only 27 of 80 pkt/s reached the laptop with HT-LTF packets (lines ~560 chars), plus ~5% garbled "CSCSI" lines | Not the phone or the board: sequence numbers showed the board received 80/s. pyserial's `readline()` makes one OS call per byte, so the reader (sharing the GIL with the Qt animation) fell behind and the board's USB buffer overflowed | Chunked reads (`read(in_waiting)` + split on newlines) in the recorder and live view | 84 pkt/s delivered. Likely also behind part of #20's slide and #21's ~100 lines/s ceiling |
+| 25 | 2026-11-24 | RSSI jumped from −45…−53 to −29 dBm and gestures barely registered (1.0–1.5× still) | Turning off the Samsung hotspot's "power saving" also raised its transmit power; the strong direct path drowns the hand's reflections | Hotspot power saving back on (rate now holds thanks to #24); target RSSI −40…−55 dBm, shown as a band in the live view | RSSI −44, rate 84 pkt/s |
+| 26 | 2026-11-24 | HT-LTF firmware: gesture contrast 1.2× vs 4.8× from the L-LTF of the same packets | On the ESP32-S3 the 20 MHz HT-LTF is reported at about half the magnitude (int8 ~7 vs ~14), so quantization noise dominates the normalized amplitude | `csi_format.amplitudes()` uses the L-LTF of 256-byte packets by default (`field="ht"` for the HT-LTF); firmware still records both | Short check session: gesture/still 5.4×, detection AUC 1.0 |
 
 ## Design decisions
 
@@ -66,7 +70,7 @@ Newest entries go at the bottom of each section. Dates are when the work was don
 | Recorder shows an animated top-view diagram, timed exactly to the recording window | The user mirrors a moving hand instead of reading text. During rest, the next path and the hand's start point are shown with a countdown, so there's no separate "get ready" step. Built after two text-only layouts were hard to follow |
 | Recorder chains sessions (SPACE after "Session saved") and `--quick` reuses the last setup | Data collection speed; each session still gets its own folder and metadata |
 | Gestures defined relative to the phone–antenna line | Swipe crosses it once, push stays in it, circle crosses it repeatedly → distinct temporal signatures |
-| 3D-printed rig fixture (`hardware/fixture/`, 2026-11-24) | Inconsistent placement of the transmitter, antennas and hand is a suspected cause of the cross-session accuracy drop (#14), so the fixture fixes the geometry: antennas face each other 340 mm apart at 100 mm height, stuck into locating recesses. It is one rigid printed rail in two halves (dovetail + printed pin) because 34 cm exceeds a 220 mm bed. Boards press-fit on the back of each tower so boards and cables sit behind the antenna plane. The 15–30 cm gesture zone is engraved on the rail. The fixture has no metal at all (no screws or inserts), so it adds nothing that reflects near the link. Parametric OpenSCAD so a second identical rig is a reprint |
+| 3D-printed rig fixture (`hardware/fixture/`, 2026-11-24) | Inconsistent placement of the transmitter, antennas and hand is a suspected cause of the cross-session accuracy drop (#14), so the fixture fixes the geometry: antennas face each other 340 mm apart at 100 mm height, stuck into locating recesses. It is one rigid printed rail in two halves (dovetail + printed pin) because 34 cm exceeds a 220 mm bed. Boards slide into vertical slots on the back of each tower so boards and cables sit behind the antenna plane. The gesture zone is centered between the antennas (9.5–24.5 cm from either one, so either end can hold the receiver) and marked by lines on the rail. The fixture has no metal at all (no screws or inserts), so it adds nothing that reflects near the link. Parametric OpenSCAD so a second identical rig is a reprint |
 
 ## Experiments
 
@@ -78,6 +82,7 @@ Newest entries go at the bottom of each section. Dates are when the work was don
 | `data/jack/20261124_094437_eecs-635-classroom-half-capacity` | EECS 635 classroom, ~half full | 34 cm | 8 × each, 3 holds, 0 redos | −45 dBm | Visual recorder |
 | `data/jack/20261124_180510_apartment-alone` | Apartment, alone | 34 cm | 16 × swipe/swipe_back/palm/none, 45 s other | −53 dBm | First `music-v1` session (phone hotspot). Ran at only **50 pkt/s** (half rate). Detection AUC 0.33: "still" trials moved as much as gestures (×0.9). 3 gestures onset-aligned: 58% logreg / **62% kNN** / 54% forest; + none + other: 40–49% |
 | `data/jack/20261124_180510_apartment-alone` | Apartment, alone | 34 cm (entered) | music-v1: 16 × swipe / swipe+back / palm / still, 45 s free movement, 0 redos | −53 dBm | Animated recorder, phone hotspot. Only 50 pkt/s; link disturbed throughout (problem #19). Within-session: 3 gestures 54–62%, palm 13/16 correct; swipe direction (L→R vs R→L) at chance, 50% |
+| `data/jack/20261124_223720_apartment-alone` | Apartment, alone | 34 cm | music-v2: 16 × swipe / swipe+back / palm / still, 45 s free movement, 0 redos | −44 dBm | First good music-v2 session, after fixes #23–26: phone hotspot (power saving on), `rx_hotspot_htltf` firmware decoded as L-LTF, 87 pkt/s. Hands rest in lap. Per-trial motion ratio swipe 3.6×, swipe+back 4.0×, palm 2.7×, still 1.0×; rests 0.94–1.01× the empty room |
 
 ### Within-session results (leave-one-trial-out)
 
@@ -89,6 +94,16 @@ Newest entries go at the bottom of each section. Dates are when the work was don
 | 3 gestures, beep-aligned (chance 33%) | 71% | 75% |
 | 3 gestures, onset-aligned | 71% | **88%** (random forest) |
 | 4 classes incl. none, onset-aligned (chance 25%) | 81% | **94%** (random forest) |
+
+**music-v2, apartment 2026-11-24 22:37** (16 trials per class): detection AUC 1.00 (gesture/still 3.1×); onsets found in 48/48 gestures, 0/16 false alarms; stream detector caught 100% of gestures, 74/78 events real, 0 still trials triggered.
+
+| Task (logreg / kNN-3 / forest) | Beep-aligned | Onset-aligned |
+|---|---|---|
+| 3 gestures (chance 33%) | 98 / 92 / 98% | 94 / 85 / 88% |
+| + still (chance 25%) | 97 / 94 / 98% | 94 / 91 / 91% |
+| + still + free movement (chance 20%) | 93 / 88 / 95% | 88 / 89 / 84% |
+
+Caveat: gestures are recorded in blocks, so slow drift within the session can help separate them. A second music-v2 session is needed for a cross-session check before trusting these numbers.
 
 Features: 10-bin motion profile, 10-bin deviation-from-start profile, motion std in 8 subcarrier bands, max/mean motion, zero-crossings of first principal component (36 total). Classifiers: logistic regression, 3-NN, random forest (300 trees).
 
@@ -112,6 +127,61 @@ Each augmentation imitates a real source of variation: smooth random gain across
 | Classroom → Home | 58% | 56% | 51%* | 54% | 58% | 58% | 57% | 57% |
 
 \*after fix #15. **Conclusion:** no augmentation helped with 2 sessions × 24 trials and handcrafted features. Each test trial is ~4 points, so differences under ~10 points are noise. The gap between these two sessions is mostly setup/timing differences the augmentations don't model. Revisit once there are ≥4 sessions on a fixed rig and a model trained on raw windows (1D CNN), which is where augmentation usually pays off.
+
+### Phase experiment (`tools/phase_compare.py`, 2026-11-24)
+
+The recordings already store complex CSI; only amplitude was used. Raw ESP32 phase is dominated by per-packet hardware offsets (CFO = constant phase, timing/sampling offset = slope across subcarriers), so each packet's phase is unwrapped across subcarriers and its least-squares line removed (linear sanitization). Same 31 features computed from amplitude, sanitized phase, or both. Empty-room packet-to-packet phase jitter: raw ~90° (random) → sanitized 2–4° (44° in the home-desk session).
+
+| Session / test, 3 gestures (logreg / kNN-3 / forest) | Amp | Phase | Both |
+|---|---|---|---|
+| Home desk (v0) | 75/54/54% | 54/38/67% | 67/50/50% |
+| Classroom (v0) | 88/58/83% | 46/33/38% | 75/58/79% |
+| Apartment (music-v1, noisy rests, 50 pkt/s) | 58/62/54% | 60/54/67% | 69/56/75% |
+| Home → Classroom (cross) | 46/38/54% | 42/50/29% | 54/50/58% |
+| Classroom → Home (cross) | 58/58/50% | 42/42/54% | 67/50/54% |
+
+**Conclusion:** phase alone is weaker than amplitude; amplitude + phase is about even within-session, better on the noisy apartment session (+10–20 points) and a few points better cross-session, all within the ~10-point noise of 24–32 trial sessions. Not "double the information": after sanitization only the non-linear residual survives. Worth keeping as an extra input channel for the CNN (52 amplitude + 52 phase), not a fix for cross-session on its own. With one antenna per board, cross-antenna phase difference (which cancels CFO exactly) isn't available; the ESP32-S3 has a single RF chain, so a second antenna on the same board can't be sampled simultaneously.
+
+### Doppler and denoising experiment (`tools/doppler_compare.py`, 2026-11-24)
+
+Windows resampled to a uniform 50 Hz. "Clean" = Hampel outlier filter + 10 Hz low-pass. "Doppler" = 1 s moving-average high-pass, top 3 principal components, STFT (0.64 s, hop 0.16 s), energy in 6 speed bands × 4 time segments + speed-centroid and energy envelopes (38 features).
+
+| 3 gestures (logreg / kNN-3 / forest) | Amp | Amp+clean | Doppler | Amp+Doppler | Clean+Doppler |
+|---|---|---|---|---|---|
+| Home desk | 62/58/54% | 67/58/58% | 50/54/46% | 79/58/62% | 71/46/54% |
+| Classroom | 71/62/79% | 67/58/71% | 71/54/54% | 79/71/75% | 88/71/83% |
+| Apartment (music-v1, noisy) | 58/54/60% | 54/56/60% | 29/35/48% | 52/48/56% | 52/52/50% |
+| Home → Classroom | 54/46/42% | 54/38/54% | 38/42/42% | 38/42/42% | 33/50/42% |
+| Classroom → Home | 50/67/46% | 50/62/46% | 38/50/42% | 50/67/42% | 46/54/42% |
+
+**Conclusion:** cleaning alone changes nothing. Doppler features add 8–17 points within the two clean sessions but nothing on the noisy session or cross-session, all within the ~10-point noise of 24–32 trials. Not worth adding to the handcrafted pipeline; revisit as an input representation for the CNN once there is more data. (Amp numbers differ slightly from analyze_session.py because windows are resampled to 50 Hz.)
+
+### Live detector (`tools/gesture_live.py`, 2026-11-24)
+
+`train` / `replay` / `live` subcommands; `live --media-keys` presses Windows next / previous / play-pause.
+
+1. **Fixed 3 s window at the motion trigger** (cut from the trigger, classified at once): fired "next" for swipe+back (the window held only the first sweep plus empty lead-in) and missed palms. Startup bug: a zero motion score at startup set the threshold to 0. Live printing of ⏭ crashed the reader thread on the Windows console (cp1252).
+2. **Sliding 3 s window every 0.25 s**, trained on windows at offsets −1.0…+0.5 s from GO: 96–98% per-window recall within session, but fired early on swipe+back and only 3/12 correct on two unseen short sessions.
+3. **Segment, then classify** (current): a movement segment ends after 0.6 s of quiet; the whole segment is classified as swipe / swipe_back / palm_in / palm_out / other. Palm is two bursts (reach in, hold ~2.2 s still, pull out), so palm_in fires pause and palm_out is ignored. Training session replay: 38/48 correct, 0 false actions (was 8).
+
+**Cross-session (the real test), sessions 22:37 (A) and 23:26 (B):** segment pipeline fires 6/48 (B→A) and 3/48 (A→B) correct. With ideal cue-aligned trial windows and per-session feature standardization, 3 gestures transfer at 56–69%, 5 classes at 59–73%; without standardization 27–62%. Session B ran at −34 dBm (vs −44) with a 3× higher still level (0.078 vs 0.026; a washer/dryer was likely running, 88–95/min rhythm seen in the still-only session 23:20). Conclusion: features shift with the room's noise level and signal strength; next step is floor-relative (calibrated) motion features and training on several sessions.
+
+### Two-board rig (2026-12-02)
+
+Printed fixture (`hardware/fixture/`): antennas face to face, 340 mm apart, 100 mm above the table; `tx` on one board (100 pkt/s, 0 send errors), `rx` on the other (~100 pkt/s, ~1% loss, −20 dBm, L-LTF magnitude ~13). Recorder: distance field removed; rig sessions store the geometry in meta.json.
+
+- **First rig check: gestures barely registered** (palm 1.1×, swipe 1.7×). Not transmit power: raw CSI wasn't clipping and the receiver's gain control cancels power changes. Two causes: the laptop sat ~20 cm behind the line (reflections, and typing hands inside the zone), and gestures didn't enter the first Fresnel zone (~10 cm radius at the midpoint, centered at antenna height). Moved the rig away from the laptop; instructions now say "between the towers at antenna height". After: swipe+back 5.9–6.6×, rests 1.0×.
+- **RSSI on the rig drops sharply in the line**: swipe −28 dB, palm −17 dB, still 0 (phone sessions: −3…−5 dB). Signal strength alone classifies at ~60–75%, but amplitude + RSSI ≈ amplitude (`tools/rssi_compare.py`): the amplitude shape already carries it. Keep RSSI as an input for the CNN and for triggering on still palms (the label-free stream detector caught only 65% of gestures, likely missing palms).
+
+| Rig sessions, gestures + still (4 classes, chance 25%; logreg / kNN-3 / forest) | Result |
+|---|---|
+| 22:59 within session (leave-one-trial-out) | 83 / 78 / 89% |
+| 23:08 within session | 77 / 66 / 80% |
+| **22:59 → 23:08** (rig nudged between sessions) | **73 / 72 / 80%** |
+| **23:08 → 22:59** | **75 / 67 / 73%** |
+| Phone sessions for comparison (22:37 ↔ 23:26) | 56–70% |
+
+**The rig mostly closes the cross-session gap**: transfer is within ~5–10 points of within-session accuracy (phone: 25–35 points lower).
 
 ## Proposal (2026-11-24)
 
