@@ -31,13 +31,14 @@ import matplotlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import csi_format  # noqa: E402
+import csi_stream  # noqa: E402
 
 matplotlib.use("QtAgg")  # this Python has no Tk; needs PyQt6
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 
 HEATMAP_S = 5       # seconds shown in the heatmap
-MOTION_WIN = 20     # packets in the rolling-std window
+MOTION_WIN_S = 0.2  # seconds in the rolling-std window (20 packets at 100 Hz, 40 at 200 Hz)
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -50,7 +51,7 @@ def parse_line(line: str):
     if not line.startswith("CSI,"):
         return None
     parts = line.strip().split(",")
-    if len(parts) != 9:
+    if len(parts) not in (9, 10):          # 10th field: noise floor (binary firmware)
         return None
     raw = csi_format.decode_hex(parts[8])
     if raw is None:
@@ -69,7 +70,7 @@ class Live:
         self.heat = collections.deque(maxlen=HEATMAP_S * 250)       # (t, normalized amps)
         self.motion = collections.deque(maxlen=window_s * 250)      # (t, motion score)
         self.seconds = collections.deque(maxlen=window_s + 2)       # (t, pkt count, median rssi)
-        self.recent = collections.deque(maxlen=MOTION_WIN)
+        self.recent = collections.deque(maxlen=400)                 # (t, amps)
         self.types = collections.Counter()
         self.mode, self.n_sub, self.rssi = "waiting for data", 0, 0
         self.total = 0
@@ -93,15 +94,15 @@ class Live:
         if n_bytes != self.types.most_common(1)[0][0]:
             return
         a = amp / (amp.mean() + 1e-6)                                  # remove per-packet gain (AGC)
-        if self.recent and len(self.recent[-1]) != len(a):
+        if self.recent and len(self.recent[-1][1]) != len(a):
             self.recent.clear()
-        self.recent.append(a)
+        self.recent.append((now, a))
         with self.lock:
             if self.heat and len(self.heat[-1][1]) != len(a):
                 self.heat.clear()
             self.heat.append((now, a))
-            if len(self.recent) == MOTION_WIN:
-                w = np.array(self.recent)
+            if now - self.recent[0][0] >= MOTION_WIN_S:
+                w = np.array([x for tt, x in self.recent if tt >= now - MOTION_WIN_S])
                 self.motion.append((now, float((w.std(0) / (w.mean(0) + 1e-6)).mean())))
         self.mode, self.n_sub = csi_format.mode_name(n_bytes), len(a)
 
@@ -109,16 +110,14 @@ class Live:
 def reader(port, baud, live, record_path, stop):
     out = open(record_path, "w", buffering=1) if record_path else None
     if out:
-        out.write("host_time,seq,esp_us,rssi,rate,sig_mode,first_word_invalid,len,data\n")
+        out.write("host_time,seq,esp_us,rssi,rate,sig_mode,first_word_invalid,len,data,noise_floor\n")
     with serial.Serial(port, baud, timeout=1) as ser:
         ser.reset_input_buffer()
-        pending = b""
+        reader = csi_stream.LineReader()     # binary frames or text lines
         while not stop.is_set():
             # chunked reads: readline() makes one OS call per byte and falls behind at high rates
-            pending += ser.read(ser.in_waiting or 1)
-            *chunk, pending = pending.split(b"\n")
-            for raw_line in chunk:
-                handle(raw_line.decode("ascii", errors="ignore"), live, out)
+            for line in reader.feed(ser.read(ser.in_waiting or 1)):
+                handle(line, live, out)
     if out:
         out.close()
 

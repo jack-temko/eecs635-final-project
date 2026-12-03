@@ -1,6 +1,6 @@
 """Sweep the ESP32 CSI scaling settings live and score each one.
 
-    python tools/scale_sweep.py COM11 [--secs 8]
+    python tools/experiments/scale_sweep.py COM11 [--secs 8]
 
 Needs the rx_hotspot_htltf firmware (256-byte packets: L-LTF + HT-LTF), which
 accepts "CFG <merge> <shift>" over serial (shift -1 = automatic scaling).
@@ -21,6 +21,7 @@ import numpy as np
 import serial
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # tools/
 import csi_format  # noqa: E402
 
 CONFIGS = [(1, -1), (0, -1)] + [(0, s) for s in (0, 2, 4, 6, 8, 10, 12, 15)]
@@ -97,7 +98,7 @@ def main():
     ap.add_argument("--secs", type=float, default=8, help="seconds recorded per setting per pass")
     args = ap.parse_args()
 
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     os.makedirs(os.path.join(root, "data"), exist_ok=True)
     path = os.path.join(root, "data", time.strftime("scale_sweep_%Y%m%d_%H%M%S.csv"))
     log = open(path, "w", buffering=1)

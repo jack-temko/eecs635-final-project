@@ -41,6 +41,9 @@ GESTURE_SETS = {
     "music-v1": dict(gestures=["swipe", "swipe_back", "palm"], win_s=4.0),
     # v2: every gesture starts and ends in the lap (reach in + drop back), so windows are longer
     "music-v2": dict(gestures=["swipe", "swipe_back", "palm"], win_s=5.0),
+    # v3: same gestures; shuffled trials, still blocks instead of cued "none" trials, near-miss block
+    "music-v3": dict(gestures=["swipe", "swipe_back", "palm"], win_s=5.0),
+    "music-v4": dict(gestures=["swipe", "swipe_back", "palm"], win_s=5.0),   # elbow-pivot technique
 }
 GESTURES = GESTURE_SETS["v0"]["gestures"]   # defaults for old callers
 CLASSES = GESTURES + ["none"]
@@ -53,10 +56,11 @@ COLORS = {"empty": "#cccccc", "hold": "#f4a261", "swipe": "#2a9d8f", "push": "#e
 
 # ================================================================== loading
 class Session:
-    def __init__(self, path):
+    def __init__(self, path, csv_name="csi.csv"):
+        """csv_name="csi_b.csv" loads the second board's view of a two-way (trx) session."""
         path = path.rstrip("/\\")
         if os.path.isdir(path):
-            self.dir, csv_path = path, os.path.join(path, "csi.csv")
+            self.dir, csv_path = path, os.path.join(path, csv_name)
             meta_p = os.path.join(path, "meta.json")
             self.meta = json.load(open(meta_p)) if os.path.exists(meta_p) else {}
             self.name = os.path.basename(path)
@@ -72,7 +76,7 @@ class Session:
         self.win_s = gset["win_s"]
 
         rows, bad = [], 0
-        with open(csv_path) as f:
+        with csi_format.open_csv(csv_path) as f:
             for row in csv.DictReader(f):
                 raw = csi_format.decode_hex(row["data"])
                 try:
@@ -104,7 +108,8 @@ class Session:
         amp = np.stack(amp)
         self.amp = amp / (amp.mean(1, keepdims=True) + 1e-6)   # remove per-packet gain (AGC)
         self.rate = len(self.t) / self.t[-1]
-        self.motion = motion_score(self.amp)
+        # 0.2 s window whatever the packet rate; old ~100 Hz sessions keep their 20 packets
+        self.motion = motion_score(self.amp, roll_for(self.rate) if self.rate > 120 else ROLL)
 
         # trial status from trials.csv (new recorder); everything is "ok" otherwise
         self.status = {}
@@ -131,6 +136,15 @@ class Session:
         # Free-movement phase ("other"): cut into windows as non-gesture examples,
         # at most as many as one gesture has trials so classes stay balanced.
         n_max = max([sum(o["label"] == g for o in out) for g in self.gestures] + [1])
+        # music-v3: still windows ("none") are cut from the still blocks
+        k = 0
+        for a, b in self.segments("still"):
+            t = self.t[a] + 0.5
+            while t + self.win_s <= self.t[b - 1] and k < n_max:
+                out.append(dict(label="none", trial=-1000 - k, go_start=t, go_end=t + self.win_s,
+                                ready=np.flatnonzero((self.t >= t - 1.5) & (self.t < t))))
+                t += self.win_s
+                k += 1
         k = 0
         for a, b in self.segments("other"):
             t = self.t[a] + 0.5
@@ -158,11 +172,19 @@ class Session:
         return self.name
 
 
-def motion_score(amp):
-    """Rolling std / mean per subcarrier, averaged across subcarriers."""
-    w = np.lib.stride_tricks.sliding_window_view(amp, ROLL, axis=0)
+ROLL_S = 0.2                             # rolling window in seconds (= ROLL packets at 100 Hz)
+
+
+def roll_for(rate):
+    """Packets in the 0.2 s rolling window at this packet rate (20 at 100 Hz, 40 at 200 Hz)."""
+    return max(5, int(round(ROLL_S * rate)))
+
+
+def motion_score(amp, roll=ROLL):
+    """Rolling std / mean per subcarrier over `roll` packets, averaged across subcarriers."""
+    w = np.lib.stride_tricks.sliding_window_view(amp, roll, axis=0)
     s = (w.std(-1) / (w.mean(-1) + 1e-6)).mean(1)
-    return np.r_[np.full(ROLL - 1, s[0]), s]
+    return np.r_[np.full(roll - 1, s[0]), s]
 
 
 # ============================================================ segmentation

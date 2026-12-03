@@ -10,7 +10,7 @@ Newest entries go at the bottom of each section. Dates are when the work was don
 | Hardware | Seeed XIAO ESP32-S3 + external flexible PCB antenna (U.FL); phone hotspot as the Wi-Fi access point |
 | Firmware | `firmware/` — ESP-IDF 5.3 via PlatformIO. Joins the hotspot, pings the gateway at 100 Hz, captures CSI of every reply from the AP, streams it over native USB |
 | CSI format | L-LTF only: 64 subcarriers × (imag, real) int8 = 128 bytes/packet; 52 data subcarriers after dropping DC/guard nulls |
-| Host tools | `tools/csi_live.py` (live view), `tools/record_session.py` (guided labeled recording), `tools/analyze_session.py` (feasibility analysis), `tools/augment.py` (augmentation experiment) |
+| Host tools | `tools/csi_live.py` (live view), `tools/record_session.py` (guided labeled recording), `tools/analyze_session.py` (feasibility analysis), `tools/experiments/augment.py` (augmentation experiment) |
 
 **Why a single board works:** CSI is measured on frames the ESP *receives*. Pinging the gateway makes the phone send ~100 replies/s, so the ESP gets a steady stream of frames from a fixed transmitter without a second device. CSI is filtered to the AP's MAC so other networks' traffic is ignored.
 
@@ -70,7 +70,7 @@ Newest entries go at the bottom of each section. Dates are when the work was don
 | Recorder shows an animated top-view diagram, timed exactly to the recording window | The user mirrors a moving hand instead of reading text. During rest, the next path and the hand's start point are shown with a countdown, so there's no separate "get ready" step. Built after two text-only layouts were hard to follow |
 | Recorder chains sessions (SPACE after "Session saved") and `--quick` reuses the last setup | Data collection speed; each session still gets its own folder and metadata |
 | Gestures defined relative to the phone–antenna line | Swipe crosses it once, push stays in it, circle crosses it repeatedly → distinct temporal signatures |
-| 3D-printed rig fixture (`hardware/fixture/`, 2026-11-24) | Inconsistent placement of the transmitter, antennas and hand is a suspected cause of the cross-session accuracy drop (#14), so the fixture fixes the geometry: antennas face each other 340 mm apart at 100 mm height, stuck into locating recesses. It is one rigid printed rail in two halves (dovetail + printed pin) because 34 cm exceeds a 220 mm bed. Boards slide into vertical slots on the back of each tower so boards and cables sit behind the antenna plane. The gesture zone is centered between the antennas (9.5–24.5 cm from either one, so either end can hold the receiver) and marked by lines on the rail. The fixture has no metal at all (no screws or inserts), so it adds nothing that reflects near the link. Parametric OpenSCAD so a second identical rig is a reprint |
+| 3D-printed rig fixture (`hardware/fixture/`, 2026-11-24) | Inconsistent placement of the transmitter, antennas and hand is a suspected cause of the cross-session accuracy drop (#14), so the fixture fixes the geometry: antennas face each other 340 mm apart at 100 mm height, stuck into locating recesses. It is one rigid printed rail in two halves (dovetail + printed pin) because 34 cm exceeds a 220 mm bed. Boards slide into vertical slots on the back of each tower so boards and cables sit behind the antenna plane. Lines on the rail mark the hand-stop limits 25 mm in front of each antenna (sweeps go nearly tower to tower, matching the recorded sessions) and the centre palm target; it's symmetric, so either end can hold the receiver. The fixture has no metal at all (no screws or inserts), so it adds nothing that reflects near the link. Parametric OpenSCAD so a second identical rig is a reprint |
 
 ## Experiments
 
@@ -117,7 +117,7 @@ Features: 10-bin motion profile, 10-bin deviation-from-start profile, motion std
 
 Per-session feature standardization (a stand-in for calibration) did not help (46–58%).
 
-### Augmentation experiment (`tools/augment.py`)
+### Augmentation experiment (`tools/experiments/augment.py`)
 
 Each augmentation imitates a real source of variation: smooth random gain across subcarriers (new room's multipath), real empty-room background motion (busy room), dynamic-part scaling (distance / hand size), time warp 0.8–1.25× (speed), ±0.25 s shift (reaction time), Gaussian noise. 15 augmented copies per training trial.
 
@@ -128,7 +128,7 @@ Each augmentation imitates a real source of variation: smooth random gain across
 
 \*after fix #15. **Conclusion:** no augmentation helped with 2 sessions × 24 trials and handcrafted features. Each test trial is ~4 points, so differences under ~10 points are noise. The gap between these two sessions is mostly setup/timing differences the augmentations don't model. Revisit once there are ≥4 sessions on a fixed rig and a model trained on raw windows (1D CNN), which is where augmentation usually pays off.
 
-### Phase experiment (`tools/phase_compare.py`, 2026-11-24)
+### Phase experiment (`tools/experiments/phase_compare.py`, 2026-11-24)
 
 The recordings already store complex CSI; only amplitude was used. Raw ESP32 phase is dominated by per-packet hardware offsets (CFO = constant phase, timing/sampling offset = slope across subcarriers), so each packet's phase is unwrapped across subcarriers and its least-squares line removed (linear sanitization). Same 31 features computed from amplitude, sanitized phase, or both. Empty-room packet-to-packet phase jitter: raw ~90° (random) → sanitized 2–4° (44° in the home-desk session).
 
@@ -142,7 +142,7 @@ The recordings already store complex CSI; only amplitude was used. Raw ESP32 pha
 
 **Conclusion:** phase alone is weaker than amplitude; amplitude + phase is about even within-session, better on the noisy apartment session (+10–20 points) and a few points better cross-session, all within the ~10-point noise of 24–32 trial sessions. Not "double the information": after sanitization only the non-linear residual survives. Worth keeping as an extra input channel for the CNN (52 amplitude + 52 phase), not a fix for cross-session on its own. With one antenna per board, cross-antenna phase difference (which cancels CFO exactly) isn't available; the ESP32-S3 has a single RF chain, so a second antenna on the same board can't be sampled simultaneously.
 
-### Doppler and denoising experiment (`tools/doppler_compare.py`, 2026-11-24)
+### Doppler and denoising experiment (`tools/experiments/doppler_compare.py`, 2026-11-24)
 
 Windows resampled to a uniform 50 Hz. "Clean" = Hampel outlier filter + 10 Hz low-pass. "Doppler" = 1 s moving-average high-pass, top 3 principal components, STFT (0.64 s, hop 0.16 s), energy in 6 speed bands × 4 time segments + speed-centroid and energy envelopes (38 features).
 
@@ -171,7 +171,7 @@ Windows resampled to a uniform 50 Hz. "Clean" = Hampel outlier filter + 10 Hz lo
 Printed fixture (`hardware/fixture/`): antennas face to face, 340 mm apart, 100 mm above the table; `tx` on one board (100 pkt/s, 0 send errors), `rx` on the other (~100 pkt/s, ~1% loss, −20 dBm, L-LTF magnitude ~13). Recorder: distance field removed; rig sessions store the geometry in meta.json.
 
 - **First rig check: gestures barely registered** (palm 1.1×, swipe 1.7×). Not transmit power: raw CSI wasn't clipping and the receiver's gain control cancels power changes. Two causes: the laptop sat ~20 cm behind the line (reflections, and typing hands inside the zone), and gestures didn't enter the first Fresnel zone (~10 cm radius at the midpoint, centered at antenna height). Moved the rig away from the laptop; instructions now say "between the towers at antenna height". After: swipe+back 5.9–6.6×, rests 1.0×.
-- **RSSI on the rig drops sharply in the line**: swipe −28 dB, palm −17 dB, still 0 (phone sessions: −3…−5 dB). Signal strength alone classifies at ~60–75%, but amplitude + RSSI ≈ amplitude (`tools/rssi_compare.py`): the amplitude shape already carries it. Keep RSSI as an input for the CNN and for triggering on still palms (the label-free stream detector caught only 65% of gestures, likely missing palms).
+- **RSSI on the rig drops sharply in the line**: swipe −28 dB, palm −17 dB, still 0 (phone sessions: −3…−5 dB). Signal strength alone classifies at ~60–75%, but amplitude + RSSI ≈ amplitude (`tools/experiments/rssi_compare.py`): the amplitude shape already carries it. Keep RSSI as an input for the CNN and for triggering on still palms (the label-free stream detector caught only 65% of gestures, likely missing palms).
 
 | Rig sessions, gestures + still (4 classes, chance 25%; logreg / kNN-3 / forest) | Result |
 |---|---|
@@ -182,6 +182,111 @@ Printed fixture (`hardware/fixture/`): antennas face to face, 340 mm apart, 100 
 | Phone sessions for comparison (22:37 ↔ 23:26) | 56–70% |
 
 **The rig mostly closes the cross-session gap**: transfer is within ~5–10 points of within-session accuracy (phone: 25–35 points lower).
+
+### 40 MHz, two-way, binary USB, 200 Hz (2026-12-02/03)
+
+- **40 MHz works on the rig** (`tx_40mhz` + `rx_40mhz`): 114 subcarriers, 98 pkt/s, ~3% loss. Unlike the 20 MHz HT-LTF (#26), the 40 MHz HT-LTF comes out large (int8 mean ~52, 0.001% clipped). Gesture contrast roughly doubled: per-trial peak motion vs still, 20 → 40 MHz: swipe 3.3 → 7.3×, swipe+back 4.2 → 7.3×, palm 1.6 → 5.2×. Session 23:51 (100 Hz): detection AUC 1.00, stream detector caught 100% of gestures (65% at 20 MHz), 3 gestures 83–88% within session.
+- **Two-way (`trx`, both boards send and record)**: recorder `--port2` saves the second board's view as `csi_b.csv`. Booted together, the boards sent on the same 10 ms grid and one missed ~60% of the other's frames (it was still switching back from its own transmission); a random 0–3 ms delay per packet fixed most of it. One direction stays lossier (~160 vs ~200 frames/s at 200 Hz) with an unexplained ~8 dB RSSI asymmetry.
+- **Binary USB frames** (default; `CSI_TEXT_OUTPUT=1` for hex): sync + header + payload + checksum; `tools/csi_stream.py` turns frames back into the same `CSI,...` lines, so recordings and tools are unchanged. First attempt failed checksums on most frames: ESP-IDF's console turned every 0x0A byte into `
+`; fixed with `usb_serial_jtag_vfs_set_tx_line_endings(ESP_LINE_ENDINGS_LF)`. 40 MHz at 100 Hz: 39 KB/s instead of ~83 KB/s as hex, 0 bad frames.
+- **200 Hz** (`trx_40mhz_200hz`): 199 and ~160 frames/s on the two boards, 78 KB/s USB. Motion window is now 0.2 s of time (`analyze_session.roll_for`) rather than 20 packets, so 100 Hz sessions are unchanged.
+
+| Session 00:27 (40 MHz, 200 Hz, two-way; logreg / kNN-3 / forest) | A only | B only | A + B |
+|---|---|---|---|
+| 3 gestures (chance 33%) | 88 / 71 / 90% | 92 / 73 / 90% | 88 / 75 / 92% |
+| + still (25%) | 84 / 77 / 92% | 86 / 66 / 94% | 88 / 77 / 92% |
+| + still + free movement (20%) | 80 / 74 / 85% | 72 / 68 / 88% | 81 / 72 / 89% |
+
+Both directions see the gestures equally (peak motion swipe ~8.9×, palm ~6×) and combining them adds nothing beyond noise, as reciprocity predicts. **40 MHz cross-session** (23:51 at 100 Hz ↔ 00:27 at 200 Hz, gestures + still, standardized): 72/64/67% and 69/66/64%, no better than 20 MHz on the rig (73–80%), with the packet rate also differing between the two sessions.
+
+- Recorder: the "Sit back down" wait after free movement was labeled "other" (one session logged 10 min of it); now "idle". Closing the window with X now saves like ESC.
+- **Session size**: 40 MHz × 200 Hz × two boards ≈ 590 MB for one session, mostly idle screens. `tools/compact_session.py` drops idle stretches (>5 s from activity) and gzips: 590 → 44 MB; every tool reads `.csv.gz`.
+
+### Collection setup frozen for bulk data (2026-12-03)
+
+- **Radio**: one-way `tx_40mhz_200hz` + `rx_40mhz_200hz`, channel 11 with secondary below (7), binary USB. Channel survey from the rig (`SCAN` command, 1.5 s per channel, own packets skipped): channels 1–5 busy (240–540 KB, neighbors up to −36 dBm), 8–10 and 12 quiet (−63…−72 dBm); 11-below sits in the quietest part of the band, so it stays.
+- **Firmware**: `INFO` command (role, bandwidth, channel, rate, output format, build time) saved by the recorder as `meta.json["firmware"]`; `SCAN` channel survey; per-packet **noise floor** added to binary frames (10th CSV column, `noise_floor`). Everything else the S3 exposes per packet (RSSI, MCS, bandwidth, timestamp) was already saved; AGC gain is not in the public API.
+- **Pace vs accuracy** (4 rig sessions, random forest, leave-one-trial-out): palm 88–100% at every hold; swipe fast/normal/slow 71/65/78%; swipe+back 73/86/90%. Slow swipes classify best (n≈20 per cell, so suggestive); recorder now gives half the swipe reps to the slow pace, quarter each to normal and fast.
+- **Protocol music-v3** (`record_session.py`): all gesture trials in one shuffled order (blocked order confounded slow drift with the label); cued "stay still" trials replaced by 3 + 1 still blocks of 12 s (still windows are cut from them); guided near-miss block (8 everyday movements near the rig, 6 s each, labeled "other"); free movement; self-paced real-use block at the end (press 1/2/3 right after each gesture → `events.csv`) for end-to-end tests of the live detector. Setup form adds gesturing hand, posture and "this session's variation"; default 8 reps per gesture (more sessions, more variety). Sessions are compacted (idle trimmed, gzipped) automatically when saved.
+
+### First music-v3 sets: leave-one-session-out (2026-12-03)
+
+Four sessions, 40 MHz / 200 Hz one-way, fixture moved slightly before sets 1–3 (set 4: same position, body closer and arm behind the right tower, gestures crossed the line less: gesture RSSI −32 vs −36…−40 dBm, peak motion 2.9× vs 6.6–8.9× the still level). `tools/experiments/loso.py`; `--background` mode added for false-trigger data.
+
+| Held out (logreg / forest) | 3 gestures | + still | + still + other |
+|---|---|---|---|
+| Raw features, mean | 65 / 54% | 71 / 59% | 59 / 56% |
+| **Per-session standardized, mean** | **74 / 69%** | **81 / 76%** | **69 / 66%** |
+| (worst: set 4 raw) | 42 / 38% | 53 / 50% | 47 / 55% |
+
+Pooled confusion (standardized logreg, 3 gestures + still): still 24/24; palm 32/40; swipe ↔ swipe+back is the main error (7 + 6 of 80). Per-session standardization (a calibration from the session's own windows) is worth +9–19 points and rescues the shifted-posture set (42 → 67%). 7 trials flagged as possibly the wrong gesture (held-out model ≥ 80% sure of another label) for review. The user confirmed making several gesture mistakes but couldn't say which, so the 7 were marked `suspect` in trials.csv (skipped by default, not deleted). Without them: 3 gestures 84 / 74%, + still 89 / 78%, + still + other 76 / 66% (standardized, logreg / forest). That is an upper bound, since the model itself chose which trials to drop; the honest range is 74–84% (3 gestures) and 81–89% (+ still).
+
+### Live detector retrained and compared (2026-12-03)
+
+`gesture_live.py evaluate`: each music-v3 set held out in turn (older 40 MHz sessions always in training), scored the way the detector runs live: per gesture trial (first action fired = correct / wrong / missed), false actions per minute of still + near-miss + free-movement time, and the real-use block (each 1/2/3 key press matched to a fire in the 8 s before it). Changes: segment duration in seconds (was packets, wrong at 200 Hz), motion features relative to the room's quiet floor (online calibration), cached segmentation.
+
+| Model, fire at p ≥ 0.4 (whole-movement segments) | Correct | Wrong | Missed | Swipe | Swipe+back | Palm | False / min | Real-use |
+|---|---|---|---|---|---|---|---|---|
+| logreg | 63% | 27% | 10% | 42% | 62% | 84% | 0.31 | 50% |
+| svm | 65% | 30% | 5% | 55% | 59% | 79% | 0.37 | 43% |
+| random forest | 58% | 30% | 12% | 53% | 46% | 74% | 0.12 | 51% |
+| **gradient boosting (chosen)** | **65%** | 29% | 6% | 50% | 59% | 84% | 0.37 | **58%** |
+
+Higher thresholds trade misses for fewer false actions (logreg at 0.6: 58% correct, 0.12/min). A fixed 5 s window from motion onset (what scored best offline) tied on gestures (66–70%) and, because it has to wait for the full window, merged quick back-to-back real-use gestures (real-use ~35%); dropped. **Model type and window choice are not the bottleneck** (all ~60–70%); per-session rescaling, worth +9–19 points offline, is what the live detector lacks. Next: a ~20 s calibration at start-up (one rep per gesture + still) to rescale features, and more sessions.
+
+### CNN and hybrid models (2026-12-03, overnight)
+
+So far the live detector used **handcrafted features** (≈50 numbers per movement designed by us: motion shape over time, drift from the window start, motion per subcarrier band, peak / mean / zero-crossings, duration, RSSI drop) + classic ML (logistic regression, SVM, random forest, gradient boosting). `tools/experiments/cnn.py` adds a small 1D CNN on the raw window and a **hybrid** (conv branch on the window + dense branch on the handcrafted features, joined before the classifier).
+
+- First CNN (114 subcarriers, ~29k weights, 40 epochs): training loss 0.02 but held-out gestures 43–61% (memorized). Smaller (16 subcarrier bands, ~8k weights, 15 epochs, dropout 0.5, time masking + background mixing): no better (mean 43%; set 4 10%) although no longer memorizing (loss 0.33) → the input representation, not overfitting, was the limit.
+- Within-session sanity check (every 3rd trial held out): 81–85% for all versions, so the networks do learn the gestures; the problem is carrying over to a new session.
+
+| Cue-aligned 5 s windows, held out by session (5 music-v3 sets) | Sanity | Held-out gestures | Non-gestures fired |
+|---|---|---|---|
+| base: change-from-quiet input | 81% | 41% | 2.3% |
+| norm: per-packet-normalized amplitude, change from window start, **rescaled per session** | 81% | 55% | 3.6% |
+| **hybrid**: norm + handcrafted-feature branch | **85%** | **62%** | 4.6% |
+
+Per-session rescaling (+14) and the feature branch (+7) both help; the hybrid fixes most swipe confusions (swipe 17 → 32 of 46).
+
+### Models on live-detector movements; the swipe ceiling (2026-12-03, overnight)
+
+`tools/experiments/seg_models.py` scores every model on exactly the movements the live detector found in each held-out session (first movement of each gesture trial = the action; "other" movements must not fire). 136 test gestures, 40 test non-gesture movements (5 music-v3 sets held out in turn; 2 older 40 MHz sessions always in training).
+
+| Model (whole-session rescaling, a few points optimistic) | Gestures right | Non-gestures fired |
+|---|---|---|
+| **gradient boosting, live handcrafted features** | **74%** | 30% |
+| average of hybrid + gradient boosting | 72% | 22% |
+| hybrid (CNN + feature branch), variable window + phase | 61% | 25% |
+| ↳ feature branch alone / CNN branch alone (deep-supervised heads) | 57% / 43% | 12% / 18% |
+| CNN, variable window (start − 0.5 s … end + 0.5 s → 160 steps) + phase | 49% | 15% |
+| CNN, variable window | 43% | 15% |
+| CNN, fixed 5 s window | 32% | 12% |
+
+Variable windows (+11) and phase-motion channels (+6) help the CNN, the hybrid adds +12, but no network or combination beats gradient boosting at this data size.
+
+- **Rescaling done causally** (`tools/experiments/causal_norm.py`, statistics of movements seen so far + training prior): 68% vs 67% with none and 73% with whole-session statistics. The offline per-session gain mostly needs future data; honest live baseline ≈ 67–68%.
+- **Extra handcrafted groups** (`tools/experiments/feature_ablation.py`: phase-motion profile, variable-window shape, burst count, longest gap): every combination 65–68%. Phase alone 38%, shape alone 56% → informative but redundant with the live features.
+- **Why it plateaus:** swipe vs swipe+back are nearly the same signal on one link: median duration 3.2 vs 3.5 s (IQR 2.4–3.6 vs 2.7–4.2), ~4 motion bursts each, longest internal pause 0.36 vs 0.24 s, phase peak mid-window for both; duration alone separates them 57%. Palm and "other" are well separated. Options: more data (other people / days), or make swipe+back distinct (e.g. a ~0.5 s stop at the far tower before returning → two bursts with a gap).
+- **Background (sleeping, fan on):** first 30 min chunk: 3 movements detected, **0 false actions** with the current live model (`tools/false_rate.py`).
+- **Learning curve** (gradient boosting on live features, held-out sessions; training on k of the other sessions, 4 random draws each): 1 session 16%, 2 → 43%, 4 → 60%, 6 → 67%. Still rising, so more sessions (other people, days, rig positions) are the main lever; the networks need it even more.
+
+### Pass counting, quick calibration, elbow-pivot technique (2026-12-03)
+
+- **RSSI-dip (pass-counting) features** (user's idea: count passes instead of learning "swipe+back" as a shape). The hand blocks the line most near the towers, so each pass leaves a signal-strength dip: swipe mostly 1 dip, swipe+back mostly 2–3 (dip count alone separates them 70% vs 57% for duration). Added to the live features (`gesture_live.dip_features`: counts at 4 sensitivities, spacing, relative depth, position): live-movement accuracy 67 → **76%**, swipe vs swipe+back 60 → **74%** (held out, no rescaling).
+- **Quick calibration before a demo** (`gesture_live.py live --calibrate N`): prompts N reps of each gesture (+1 extra swipe+back), adds them to the saved training data and retrains gradient boosting in seconds; C recalibrates, S skips. Offline (`tools/experiments/calib_test.py`, same later movements scored): 80% → 84% with 1–2 reps on the apartment sessions; on a new rig / room / technique 79% → 93% (14 test gestures).
+- **Technique (music-v4):** live use showed swipe+backs often read as swipes with a flat hand slicing edge-on. Pivoting at the elbow and turning the **thick part of the palm into the beam**, moving slower, works much better (deeper dips → cleaner pass counts). Recorder text updated ("rotate up into the gap … rotate up and out"; rest = forearm down out of the gap) and swipe paces weighted toward slow (½ slow, ⅓ normal, ⅙ fast). New reprinted rig, Eaton classroom.
+- **Two music-v4 sessions** held out in turn (trained on the other + all older sessions): **89%** of gestures right with no calibration (swipe vs swipe+back 94%), 93% with 1–3 calibration reps (28 test gestures).
+- Overnight background: a Windows update rebooted the laptop after ~1 h of recording; first 30 min: 0 false actions.
+
+- **Third elbow-pivot session** (20261203_100811, 6 reps each, 18/18 OK, 2 redos). Before it, a live run with calibration fired 6/6 actions correctly (pause was the least confident, ~70%). Holding out each of the three v4 sessions in turn: **91%** (32/35) with no calibration, **94%** (33/35) with 1-3 calibration reps (any weight); swipe vs swipe+back 86% -> 91%. Live model retrained on 10 sessions (349 segments).
+
+- **CNN revisited on elbow-pivot data** (tools/experiments/seg_models.py, each v4 session held out, trained on the other 9; 62 test gestures, 9 near-miss "other"). Gestures right / other fired: hgb 90% / 3; CNN fixed window 53% / 1; CNN variable window 68% / 3; CNN variable + phase 63% / 3; hybrid (CNN + handcrafted features) 89% / 3, its CNN branch alone 61%, its feature branch alone 81%; hgb + hybrid average 92% / 2. The raw-CSI CNN still can't separate swipe from swipe+back (fixed window: 10 of 21 swipe+backs called swipe); hgb gets 20/21 thanks to the dip features. The best ensemble is +1 gesture over hgb, within noise, so hgb stays the live model (also the demo shown to the professor on 2026-12-03, which worked).
+
+- **CNN sweep round 1** (tools/experiments/seg_models.py, pure CNN on the variable window, same 3 held-out v4 sessions, 62 gestures; hgb = 90%). Baseline 68%. One change at a time: GRU pooling (bidirectional GRU over the conv sequence, keeps event order) **79%**; 2 extra dilated layers 76%; no masking augmentation 74% (masking can erase one pass of a swipe+back, i.e. corrupt the label); 3-seed average / 2x width / mixup / avg+max pooling 69%; sampling the v4 sessions 3x 68%; 40 epochs / stronger time warp 66%; lower lr 65%; label smoothing 60% (less confident, fewer clear the 0.5 bar).
+- **Reading and hand-editing the CNN's weights** (tools/experiments/cnn_inspect.py, cnn_weights.py, cnn_handwired.py; GRU net retrained once per held-out session, 76% as saved). The net hardly uses RSSI: zeroing that input costs 2/62 gestures, first-layer weight energy is spread evenly over the 18 inputs (like at initialization), and the most RSSI-heavy filters aren't dip shaped. Yet the pass count is in that input: counting RSSI dips with gradient boosting's rule (prominence >= 0.2 x window range, >= 0.3 s apart) gives palm ~1, swipe 2, swipe+back 3. So a dip counter was written by hand out of fixed standard layers (Savitzky-Golay smoothing as a 9-tap conv; max-pool local-max finder; prominence from a stack of max/min pools, one per reach; threshold; sum), matching scipy's count on 69/71 test windows, and wired into the trained net with no retraining: a lookup layer adds log P(count | gesture), estimated from training windows only, to the three gesture logits (gesture-vs-other probability kept). Result: **76% -> 85%** (53/62); swipe+back 17 -> 20/21. Remaining error: swipes the net calls palm with 0.7-0.95 confidence (5/19), which the count only partly overrides.
+
+- **CNN sweep round 2**: GRU + 2 extra dilated layers **87%** (54/62, other fired 4/9) in the sweep and 85% when retrained for inspection (run-to-run spread is ~3-5 points); GRU + no masking 79%; GRU + no masking + deeper 77%. With the deeper net the hand-wired dip counter adds nothing (85% -> 84-85%): this net learned to use RSSI on its own (zeroing RSSI now costs 9/62 gestures vs 2/62 for the shallow GRU net). The dilated layers widen the receptive field enough to see the whole multi-dip pattern. Best CNN 85-87% vs hgb 90%; remaining CNN error is still swipe called palm (5/19).
 
 ## Proposal (2026-11-24)
 

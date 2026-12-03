@@ -135,7 +135,7 @@ Pass several session folders to also test **training on one session and testing 
 python tools/analyze_session.py data/jack/20261124_091828_home-desk data/jack/20261124_094437_eecs-635-classroom-half-capacity
 ```
 
-`tools/augment.py` (same arguments) tests whether synthetic data augmentation improves cross-session accuracy.
+`tools/experiments/augment.py` (same arguments) tests whether synthetic data augmentation improves cross-session accuracy.
 
 ## What's where
 
@@ -148,12 +148,18 @@ firmware/              ESP32-S3 code (PlatformIO + ESP-IDF), one codebase, three
   src/secrets.h        hotspot name/password, rx_hotspot only (from secrets.example.h, not committed)
 tools/
   csi_format.py        decodes CSI packets for every mode (20/40 MHz, L-LTF/HT-LTF)
+  csi_stream.py        reads the boards' binary USB frames
   csi_live.py          live heatmap + motion score
-  record_session.py    guided, labeled recording sessions
+  record_session.py    guided, labeled recording sessions (+ --background for idle recordings)
+  compact_session.py   trims idle stretches and gzips a session (run automatically)
   analyze_session.py   detection / segmentation / classification report
-  augment.py           data augmentation experiment
+  gesture_live.py      live gesture detector: train / evaluate / live demo with quick calibration
+  false_rate.py        false actions per hour on background recordings
+  proposal_figures.py  figures for docs/proposal
+  experiments/         one-off studies behind the results in docs/project_log.md
+                       (augmentation, Doppler, RSSI, phase, two-way, CNN sweeps, hand-written weights, ...)
 data/<person>/<session>/
-  csi.csv              every CSI packet + label + trial id
+  csi.csv(.gz)         every CSI packet + label + trial id
   trials.csv           trial list with ok / redo / aborted status
   meta.json            who, where, distance, notes
 docs/project_log.md    problems, fixes, decisions and results, for the final report

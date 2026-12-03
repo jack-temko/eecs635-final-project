@@ -1,7 +1,8 @@
 """Train a gesture model and run it live (or on a recording).
 
     python tools/gesture_live.py train data/jack/20261124_223720_apartment-alone [more sessions]
-    python tools/gesture_live.py replay data/jack/<session>  # run the live detector over a recording
+    python tools/gesture_live.py evaluate S1 S2 S3 S4 [--extra OLDER ...] --train-best
+                                       # hold out each session in turn, compare models, keep the best
     python tools/gesture_live.py live COM11                  # big on-screen readout
     python tools/gesture_live.py live COM11 --media-keys     # also press next/prev/play-pause
 
@@ -19,7 +20,7 @@ Pipeline (the same one the on-device version will use):
                           bursts): fires pause/resume right away
        palm_out           the pull-back burst after a palm hold: ignored
        other              anything else (rests, fidgeting, walking)
-  5. swipe / swipe_back / palm_in fire an action if p >= MIN_CONF.
+  5. swipe / swipe_back / palm_in fire an action if p >= the model's min_conf.
 Training segments come from running the same segmenter over a recording and labeling
 each segment by the trial it overlaps.
 """
@@ -38,6 +39,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import analyze_session as A  # noqa: E402
 import csi_format  # noqa: E402
+import csi_stream  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_MODEL = os.path.join(ROOT, "models", "gesture_logreg.pkl")
@@ -45,25 +47,90 @@ ACTIONS = {"swipe": ">>  Next track", "swipe_back": "<<  Previous track", "palm_
 TRIAL_TO_FIRST = {"swipe": "swipe", "swipe_back": "swipe_back", "palm": "palm_in"}
 VK = {"swipe": 0xB0, "swipe_back": 0xB1, "palm_in": 0xB3}   # Windows media keys
 QUIET_END, PAD, MIN_SEG, MAX_SEG, MIN_CONF = 0.6, 0.3, 0.25, 8.0, 0.6
+RSSI_DROP_DB = 6      # a hand in the line drops RSSI 16-28 dB on the rig; also counts as "active"
+WIN_S, LEAD_S = 5.0, 0.2   # "onset" mode: classify a fixed 5 s window from 0.2 s before motion starts
 
 
-def make_model():
+def make_model(kind="logreg"):
+    from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
     from sklearn.linear_model import LogisticRegression
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
+    from sklearn.svm import SVC
+    if kind == "forest":
+        return RandomForestClassifier(400, min_samples_leaf=2, class_weight="balanced", random_state=0)
+    if kind == "hgb":
+        return HistGradientBoostingClassifier(max_depth=3, learning_rate=0.05, max_iter=300,
+                                              class_weight="balanced", random_state=0)
+    if kind == "svm":
+        return make_pipeline(StandardScaler(), SVC(C=2.0, gamma="scale", probability=True,
+                                                   class_weight="balanced", random_state=0))
     return make_pipeline(StandardScaler(), LogisticRegression(C=0.5, max_iter=3000, class_weight="balanced"))
+
+
+MODEL_KINDS = ("logreg", "svm", "forest", "hgb")
 
 
 def session_name(path):
     return os.path.basename(os.path.normpath(path))
 
 
-def seg_features(amp, mot, active):
-    """Shape features of a whole movement segment (duration-independent) + duration and gaps."""
-    base = A.features(amp, mot)
+def onset_features(amp, mot, rel_rssi, floor, duration_s):
+    """Fixed window from just before the motion starts (what classified best offline:
+    74-84% across sessions): the window shape doesn't depend on where the segmenter
+    decides a movement ended."""
+    rel_mot = mot / (floor + 1e-6)
+    drop = A.resample(rel_rssi[:, None], 5).ravel()
+    return np.r_[A.features(amp, rel_mot), duration_s, drop, rel_rssi.min(),
+                 (rel_rssi < -RSSI_DROP_DB).mean()]
+
+
+def dip_features(t, rssi, rssi_base, start, end, fs=50.0):
+    """Pass counting from signal-strength dips: the hand blocks the line most near the
+    towers, so each pass along the line leaves a dip (swipe ~1, swipe+back ~2-3). Counts at
+    several sensitivities, spacing and relative depth of the dips, where they fall.
+    Adding these took live-movement accuracy from 67% to 76% (swipes 60% -> 74%)."""
+    from scipy.signal import find_peaks, savgol_filter
+    g = np.arange(start - 0.3, end + 0.3, 1 / fs)
+    if len(g) < 12 or len(t) < 2:
+        return np.zeros(11)
+    r = -(np.interp(g, t, rssi) - rssi_base)
+    r = savgol_filter(r, 11, 2)
+    span = np.ptp(r) + 1e-9
+    counts = [len(find_peaks(r, prominence=q * span, distance=int(0.3 * fs))[0]) for q in (0.2, 0.3, 0.4, 0.5)]
+    pk, pr = find_peaks(r, prominence=0.3 * span, distance=int(0.3 * fs))
+    depths = sorted(pr["prominences"], reverse=True) + [0, 0]
+    gaps = np.diff(pk) / fs if len(pk) > 1 else np.array([0.0])
+    n = len(r)
+    return np.r_[counts, gaps.max(), gaps.mean(), depths[1] / (depths[0] + 1e-9),
+                 pk[0] / n if len(pk) else 0.5, pk[-1] / n if len(pk) else 0.5, r.max(), np.ptp(r)]
+
+
+def steady_features(amp, profile):
+    """How far the movement pulls each part of the spectrum away from the room's steady
+    state (the quiet reference profile the detector keeps updating on its own): a profile
+    over time and per subcarrier band. A still palm in the line shows up here even though
+    the motion score barely moves."""
+    dev = np.abs(amp / (profile + 1e-6) - 1)                  # relative change per subcarrier
+    over_time = A.resample(dev.mean(1)[:, None], 10).ravel()
+    bands = np.array([dev[:, g].mean() for g in np.array_split(np.arange(amp.shape[1]), 8)])
+    return np.r_[over_time, bands, dev.max()]
+
+
+def seg_features(amp, mot, active, rel_rssi, floor, duration_s):
+    """Features of a whole movement segment.
+
+    Motion is divided by the room's current quiet floor, so the features describe "how
+    much above this room's stillness" rather than raw size: an online calibration (rescaling
+    each session was worth +9-19 points across sessions). Shape features are resampled to
+    fixed bins, so they don't depend on packet rate; duration is in seconds."""
+    rel_mot = mot / (floor + 1e-6)
+    base = A.features(amp, rel_mot)
     on = np.flatnonzero(active)
     gaps = np.diff(on) if on.size > 1 else np.array([0])
-    return np.r_[base, len(amp), active.mean(), gaps.max() / max(len(amp), 1)]
+    drop = A.resample(rel_rssi[:, None], 5).ravel()
+    return np.r_[base, duration_s, active.mean(), gaps.max() / max(len(amp), 1),
+                 drop, rel_rssi.min(), (rel_rssi < -RSSI_DROP_DB).mean()]
 
 
 # ------------------------------------------------------------------ segmenter / detector
@@ -72,16 +139,30 @@ class Detector:
 
     def __init__(self, bundle=None):
         self.model = (bundle or {}).get("model")
-        self.t = collections.deque(maxlen=8000)
-        self.amp = collections.deque(maxlen=8000)
-        self.motion = collections.deque(maxlen=8000)
+        self.min_conf = (bundle or {}).get("min_conf", MIN_CONF)
+        self.mode = (bundle or {}).get("mode", "segment")   # "segment" (whole movement) or "onset" (fixed window)
+        self._pending = None
+        self.t = collections.deque(maxlen=12000)          # 60 s at 200 Hz
+        self.amp = collections.deque(maxlen=12000)
+        self.motion = collections.deque(maxlen=12000)
+        self.rssi = collections.deque(maxlen=12000)
         self.floor, self.thr = None, None
+        self.rssi_base = None
+        self.profile = None                # quiet reference: per-subcarrier amplitude when nothing moves
         self.state = "armed"               # armed (quiet) / event (inside a movement)
         self.last_probs = {}
         self._floor_t = 0.0
         self._seg_start = None
         self._last_active = None
         self._rate = 80.0
+        self._base_t = 0.0                 # room baseline only uses packets after this time
+
+    def reset_baseline(self, at):
+        """Forget the room baseline and re-measure it from packets after time `at`."""
+        self.floor = self.thr = self.rssi_base = self.profile = None
+        self._base_t, self._floor_t = at, 0.0
+        self._pending = self._seg_start = self._last_active = None
+        self.state = "armed"
 
     def _update_floor(self, now):
         if now - self._floor_t < 0.5 or self.state != "armed":
@@ -89,7 +170,7 @@ class Detector:
         self._floor_t = now
         t = np.fromiter(self.t, float)
         m = np.fromiter(self.motion, float)
-        ok = np.isfinite(m)
+        ok = np.isfinite(m) & (t >= self._base_t)
         if ok.sum() < 50 or t[ok][0] > now - 3:
             return
         q = m[ok & (t >= now - 10)]
@@ -98,21 +179,37 @@ class Detector:
         if fl > 0:
             self.floor, self.thr = fl, max(fl + 4 * float(np.median(np.abs(q - fl))), 1.4 * fl)
             self._rate = ok.sum() / max(t[-1] - t[ok][0], 1e-3)
+        r = np.fromiter(self.rssi, float)[(t >= now - 10) & (t >= self._base_t)]
+        self.rssi_base = float(np.median(r))
+        # steady state of the room: median amplitude of the quiet packets in the last 5 s
+        if self.thr is not None:
+            quiet = np.flatnonzero((t >= now - 5) & ok & (m <= self.thr))
+            if quiet.size >= 50:
+                amps = np.array(self.amp)
+                prof = np.median(amps[quiet], 0)
+                self.profile = prof if self.profile is None or len(self.profile) != len(prof)                     else 0.7 * self.profile + 0.3 * prof
 
-    def push(self, now, amp):
+    def push(self, now, amp, rssi=0.0):
         a = amp / (amp.mean() + 1e-6)
         self.t.append(now)
         self.amp.append(a)
-        if len(self.amp) < A.ROLL:
+        self.rssi.append(float(rssi))
+        roll = A.roll_for(self._rate) if self._rate > 120 else A.ROLL   # 0.2 s at any packet rate
+        if len(self.amp) < roll:
             self.motion.append(np.nan)
             return None
-        w = np.array(list(self.amp)[-A.ROLL:])
+        w = np.array(list(self.amp)[-roll:])
         m = float((w.std(0) / (w.mean(0) + 1e-6)).mean())
         self.motion.append(m)
         self._update_floor(now)
         if self.thr is None:
             return None
-        if m > self.thr:
+        if self._pending and now >= self._pending[0] - LEAD_S + WIN_S:
+            start, end = self._pending
+            self._pending = None
+            return self._segment(start, end, now)
+        blocked = self.rssi_base is not None and rssi < self.rssi_base - RSSI_DROP_DB
+        if m > self.thr or blocked:
             if self._seg_start is None:
                 self._seg_start = now
                 self.state = "event"
@@ -124,6 +221,12 @@ class Detector:
             start, end = self._seg_start, self._last_active
             self._seg_start, self.state = None, "armed"
             if end - start >= MIN_SEG:
+                if self._pending and self.mode == "onset":   # second burst inside the same window: same gesture
+                    self._pending = (self._pending[0], end)
+                    return None
+                if self.mode == "onset" and now < start - LEAD_S + WIN_S:   # wait for the full window
+                    self._pending = (start, end)
+                    return None
                 return self._segment(start, end, now)
         return None
 
@@ -131,14 +234,22 @@ class Detector:
         t = np.fromiter(self.t, float)
         i = np.flatnonzero((t >= start - PAD) & (t <= end + PAD))
         mot = np.nan_to_num(np.fromiter(self.motion, float)[i])
-        x = seg_features(np.array(self.amp)[i], mot, mot > self.thr)
-        d = dict(start=start, end=end, fired=now, x=x)
+        rel = np.fromiter(self.rssi, float)[i] - (self.rssi_base or 0.0)
+        x = seg_features(np.array(self.amp)[i], mot, mot > self.thr, rel, self.floor, end - start)
+        j = np.flatnonzero((t >= start - LEAD_S) & (t < start - LEAD_S + WIN_S))
+        mj = np.nan_to_num(np.fromiter(self.motion, float)[j])
+        rj = np.fromiter(self.rssi, float)[j] - (self.rssi_base or 0.0)
+        xo = onset_features(np.array(self.amp)[j], mj, rj, self.floor, end - start)
+        prof = self.profile if self.profile is not None else np.median(np.array(self.amp)[i], 0)
+        xq = np.r_[x, steady_features(np.array(self.amp)[i], prof),
+                   dip_features(t[i], np.fromiter(self.rssi, float)[i], self.rssi_base or 0.0, start, end)]
+        d = dict(start=start, end=end, fired=now, x=x, x_onset=xo, x_quiet=xq)
         if self.model is not None:
-            p = self.model.predict_proba(x[None])[0]
+            p = self.model.predict_proba({"onset": xo, "quiet": xq}.get(self.mode, x)[None])[0]
             self.last_probs = dict(zip(self.model.classes_, p.round(2)))
             k = int(np.argmax(p))
             d.update(label=self.model.classes_[k], conf=float(p[k]), probs=self.last_probs)
-            d["accepted"] = d["label"] in ACTIONS and p[k] >= MIN_CONF
+            d["accepted"] = d["label"] in ACTIONS and p[k] >= self.min_conf
         return d
 
 
@@ -151,13 +262,13 @@ def load_bundle(path):
 def read_stream(path):
     """(host_time, label, raw) for the session's dominant packet type."""
     rows = []
-    with open(os.path.join(path, "csi.csv")) as f:
+    with csi_format.open_csv(os.path.join(path, "csi.csv")) as f:
         for r in csv.DictReader(f):
             raw = csi_format.decode_hex(r["data"])
             if raw is None:
                 continue
             try:
-                rows.append((float(r["host_time"]), r["label"], raw))
+                rows.append((float(r["host_time"]), r["label"], raw, float(r["rssi"])))
             except ValueError:
                 continue
     n = collections.Counter(len(x[2]) for x in rows).most_common(1)[0][0]
@@ -183,8 +294,8 @@ def labeled_segments(path):
     det = Detector()
     trials = gesture_trials(path)
     segs = []
-    for t, lab, raw in read_stream(path):
-        d = det.push(t, csi_format.amplitudes(raw))
+    for t, lab, raw, rssi in read_stream(path):
+        d = det.push(t, csi_format.amplitudes(raw), rssi)
         if d:
             d["rec_label"] = lab
             segs.append(d)
@@ -207,60 +318,186 @@ def labeled_segments(path):
 
 
 # ------------------------------------------------------------------ training
-def train(paths, out):
-    from sklearn.model_selection import LeaveOneOut, cross_val_predict
-    X, y, names = [], [], []
+CACHE = os.path.join(ROOT, "models", "cache")
+
+
+def cached_segments(path):
+    """labeled_segments, cached per session (segmenting a 200 Hz session takes ~1 min)."""
+    key = f"{session_name(path)}_q{QUIET_END}_p{PAD}_r{RSSI_DROP_DB}_w{WIN_S}_v6.pkl"
+    cp = os.path.join(CACHE, key)
+    if os.path.exists(cp):
+        with open(cp, "rb") as f:
+            return pickle.load(f)
+    segs = labeled_segments(path)
+    for d in segs:                       # keep it small and picklable
+        d["trial"] = dict(d["trial"]) if d["trial"] else None
+    os.makedirs(CACHE, exist_ok=True)
+    with open(cp, "wb") as f:
+        pickle.dump(segs, f)
+    return segs
+
+
+CAL_CLASSES = ("swipe", "swipe_back", "palm_in")   # one rep of each = the start-up calibration
+CAL_DRAWS = 4                                     # random calibration triples per training session
+
+
+def feat(d, mode):
+    if mode.startswith("onset"):
+        return d["x_onset"]
+    return d["x_quiet"] if mode.startswith("quiet") else d["x"]
+
+
+def calibration_offset(segs, mode, rng=None):
+    """Mean feature vector of one rep per gesture: what the live start-up calibration measures.
+    rng=None takes the first rep of each gesture (as live); otherwise a random rep."""
+    pick = []
+    for c in CAL_CLASSES:
+        cands = [d for d in segs if d.get("y") == c and d["rec_label"] != "selfpaced"]
+        if not cands:
+            return None, []
+        pick.append(cands[0] if rng is None else cands[rng.integers(len(cands))])
+    return np.mean([feat(d, mode) for d in pick], 0), pick
+
+
+def training_set(paths, mode="segment"):
+    """mode "segment" / "onset": raw features. "...+cal": each session's features shifted by a
+    calibration offset (mean of one rep per gesture), drawn CAL_DRAWS times at random so the
+    model learns to tolerate how noisy a 3-gesture calibration is."""
+    X, y = [], []
+    rng = np.random.default_rng(0)
     for p in paths:
-        segs = [d for d in labeled_segments(p) if d["y"]]
-        X += [d["x"] for d in segs]
-        y += [d["y"] for d in segs]
-        names.append(session_name(p))
-        print(f"{names[-1]}: {dict(collections.Counter(d['y'] for d in segs))} segments")
-    X, y = np.array(X), np.array(y)
-    pred = cross_val_predict(make_model(), X, y, cv=LeaveOneOut())
-    print(f"leave-one-segment-out accuracy: {(pred == y).mean():.0%}")
-    for c in sorted(set(y)):
-        m = y == c
-        print(f"   {c:11s} {(pred[m] == c).mean():4.0%}   confused with {dict(collections.Counter(pred[m][pred[m] != c].tolist()))}")
-    model = make_model().fit(X, y)
+        segs = [d for d in cached_segments(p) if d["y"] and d["rec_label"] != "selfpaced"]
+        if not mode.endswith("+cal"):
+            X += [feat(d, mode) for d in segs]
+            y += [d["y"] for d in segs]
+            continue
+        for _ in range(CAL_DRAWS):
+            mu, _ = calibration_offset(segs, mode, rng)
+            if mu is None:
+                break
+            X += [feat(d, mode) - mu for d in segs]
+            y += [d["y"] for d in segs]
+    return np.array(X), np.array(y)
+
+
+def train(paths, out, kind="logreg", min_conf=MIN_CONF, mode="segment"):
+    X, y = training_set(paths, mode)
+    print(f"{len(paths)} sessions, {len(y)} segments: {dict(collections.Counter(y.tolist()))}")
+    model = make_model(kind).fit(X, y)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "wb") as f:
-        pickle.dump(dict(model=model, classes=list(model.classes_), sessions=names), f)
-    print(f"saved {out}")
+        pickle.dump(dict(model=model, classes=list(model.classes_), kind=kind, min_conf=min_conf, mode=mode,
+                         X=X, y=y,               # kept so the live demo can retrain with calibration reps
+                         sessions=[session_name(p) for p in paths]), f)
+    print(f"saved {out} ({kind}, {mode} windows, fires at p >= {min_conf})")
 
 
-# ------------------------------------------------------------------ replay
-def replay(path, model_path):
-    bundle = load_bundle(model_path)
-    model = bundle["model"]
-    segs = labeled_segments(path)
+def score_session(path, model, min_conf, mode="segment"):
+    """Score the live detector on one recording, the way it runs live."""
+    segs = cached_segments(path)
     trials = [x for x in gesture_trials(path) if x["status"] == "ok"]
-    fired = []
+    mu = 0.0
+    if mode.endswith("+cal"):
+        # live calibration = the first rep of each gesture; those trials aren't scored
+        mu, pick = calibration_offset(segs, mode)
+        used = {d["trial"]["trial"] for d in pick if d["trial"]}
+        trials = [x for x in trials if x["trial"] not in used]
+        segs = [d for d in segs if not (d["trial"] and d["trial"]["trial"] in used)]
+    fires = []
     for d in segs:
-        p = model.predict_proba(d["x"][None])[0]
+        p = model.predict_proba((feat(d, mode) - mu)[None])[0]
         k = int(np.argmax(p))
-        d["label"] = model.classes_[k]
-        if d["label"] in ACTIONS and p[k] >= MIN_CONF:
-            fired.append(d)
-    trained_on = session_name(path) in bundle["sessions"]
-    print(f"\n{session_name(path)}  ({'TRAINING session - optimistic' if trained_on else 'held out'})")
-    hits = collections.Counter()
+        lab = model.classes_[k]
+        if lab in ACTIONS and p[k] >= min_conf:
+            fires.append((d, lab))
+    res = collections.Counter()
     for tr in trials:
-        got = [d["label"] for d in fired if d["trial"] and d["trial"]["trial"] == tr["trial"]]
-        hits[(tr["label"], got[0] if got else "-")] += 1
-    cols = ["swipe", "swipe_back", "palm_in", "-"]
-    print("   true \\ fired    " + "".join(f"{c:>11s}" for c in cols))
-    for lab in ["swipe", "swipe_back", "palm"]:
-        print(f"   {lab:14s}  " + "".join(f"{hits[(lab, c)]:11d}" for c in cols))
-    correct = sum(hits[(lab, TRIAL_TO_FIRST[lab])] for lab in TRIAL_TO_FIRST)
-    extra = sum(max(0, sum(bool(d["trial"]) and d["trial"]["trial"] == tr["trial"] for d in fired) - 1) for tr in trials)
-    stray = [d for d in fired if d["trial"] is None]
-    print(f"   gestures fired correctly: {correct}/{len(trials)}   extra actions inside a gesture: {extra}   "
-          f"stray actions: {len(stray)} {dict(collections.Counter(d['rec_label'] for d in stray))}")
+        got = [lab for d, lab in fires if d["trial"] and d["trial"]["trial"] == tr["trial"]]
+        want = TRIAL_TO_FIRST[tr["label"]]
+        res["trials"] += 1
+        res["correct"] += bool(got) and got[0] == want
+        res["wrong"] += bool(got) and got[0] != want
+        res["missed"] += not got
+        res["duplicates"] += max(0, len(got) - 1)
+        res[f"n_{want}"] += 1
+        res[f"ok_{want}"] += bool(got) and got[0] == want
+    # false actions: fires outside gesture trials and outside the real-use block
+    res["false"] = sum(1 for d, lab in fires if d["trial"] is None and d["rec_label"] != "selfpaced")
+    # real-use block: each key press (pressed right after a gesture) should have one matching fire
+    ev_path = os.path.join(path, "events.csv")
+    if os.path.exists(ev_path):
+        events = [(float(r["host_time"]), r["gesture"]) for r in csv.DictReader(open(ev_path))
+                  if r["gesture"] in TRIAL_TO_FIRST]
+        sp = [(d["fired"], lab) for d, lab in fires if d["rec_label"] == "selfpaced"]
+        used = set()
+        for t, g in events:
+            cand = [i for i, (tf, lab) in enumerate(sp) if t - 8 <= tf <= t + 2 and i not in used]
+            res["ru_events"] += 1
+            if cand:
+                i = min(cand, key=lambda i: abs(sp[i][0] - t))
+                used.add(i)
+                res["ru_correct"] += sp[i][1] == TRIAL_TO_FIRST[g]
+        res["ru_extra"] = len(sp) - len(used)
+    # minutes of non-gesture time = everything labeled still / other / rest / empty
+    rows = read_stream_labels(path)
+    res["quiet_min"] = sum(v for k, v in rows.items() if k in ("still", "other", "rest", "empty", "none")) / 60
+    return res
+
+
+def read_stream_labels(path):
+    """Seconds per label (from packet counts and the session's packet rate)."""
+    lab = collections.Counter()
+    t0 = t1 = None
+    with csi_format.open_csv(os.path.join(path, "csi.csv")) as f:
+        for r in csv.DictReader(f):
+            lab[r["label"]] += 1
+            try:
+                t = float(r["host_time"])
+            except ValueError:
+                continue
+            t0 = t if t0 is None else t0
+            t1 = t
+    rate = sum(lab.values()) / max(t1 - t0, 1)
+    return {k: v / rate for k, v in lab.items()}
+
+
+def evaluate(eval_paths, extra_paths, kinds=MODEL_KINDS, confs=(0.4, 0.5, 0.6, 0.7, 0.8),
+             modes=("segment", "quiet")):
+    """Leave-one-session-out over eval_paths (extra_paths are always in training)."""
+    print(f"held-out sessions: {', '.join(session_name(p) for p in eval_paths)}"
+          + (f"; always training on: {', '.join(session_name(p) for p in extra_paths)}" if extra_paths else ""))
+    table = {}
+    for mode in modes:
+        for kind in kinds:
+            for k, p in enumerate(eval_paths):
+                X, y = training_set([q for j, q in enumerate(eval_paths) if j != k] + list(extra_paths), mode)
+                model = make_model(kind).fit(X, y)
+                for c in confs:
+                    table.setdefault((mode, kind, c), collections.Counter()).update(
+                        score_session(p, model, c, mode))
+    print(f"\n{'window':8s} {'model':7s} {'p>=':>4s} {'correct':>8s} {'wrong':>6s} {'missed':>7s} {'swipe':>6s} {'s+back':>7s} "
+          f"{'palm':>5s} {'false/min':>10s} {'real-use':>9s} {'extra':>6s}")
+    best = None
+    for (mode, kind, c), r in table.items():
+        acc = r["correct"] / r["trials"]
+        fpm = r["false"] / max(r["quiet_min"], 1e-6)
+        ru = r["ru_correct"] / max(r["ru_events"], 1)
+        print(f"{mode:8s} {kind:7s} {c:4.1f} {acc:8.0%} {r['wrong'] / r['trials']:6.0%} {r['missed'] / r['trials']:7.0%} "
+              f"{r['ok_swipe'] / max(r['n_swipe'], 1):6.0%} {r['ok_swipe_back'] / max(r['n_swipe_back'], 1):7.0%} "
+              f"{r['ok_palm_in'] / max(r['n_palm_in'], 1):5.0%} {fpm:10.2f} {ru:9.0%} {r['ru_extra']:6d}")
+        score = acc + ru - 0.5 * fpm          # reward hits in both tests, penalize false actions
+        if best is None or score > best[0]:
+            best = (score, mode, kind, c)
+    print(f"\nbest by (gesture accuracy + real-use accuracy - 0.5 x false actions per minute): "
+          f"{best[1]} windows, {best[2]}, fire at p >= {best[3]}")
+    return best[1], best[2], best[3]
 
 
 # ------------------------------------------------------------------ live
-def live(port, model_path, media_keys, baud):
+CAL_PROMPTS = {"swipe": "SWIPE  (next)", "swipe_back": "SWIPE + BACK  (previous)", "palm_in": "PALM  (pause)"}
+
+
+def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0):
     import serial
     import matplotlib
     matplotlib.use("QtAgg")
@@ -270,6 +507,43 @@ def live(port, model_path, media_keys, baud):
     bundle = load_bundle(model_path)
     det = Detector(bundle)
     lock = threading.Lock()
+    # Quick calibration before a demo: `calibrate` reps of each gesture when prompted; they are
+    # added to the training data (weight cal_weight) and the model is retrained in a few seconds.
+    cal = dict(plan=[], idx=0, X=[], y=[], msg="", busy=False, countdown=0.0)
+
+    def start_calibration():
+        if calibrate <= 0 or "X" not in bundle:
+            cal["plan"] = []
+            if "X" not in bundle:
+                cal["msg"] = "model file has no training data - retrain it to enable calibration"
+            return
+        # swipe+back gets one extra rep: it's the gesture most often confused
+        plan = [g for _ in range(calibrate) for g in CAL_PROMPTS] + ["swipe_back"]
+        cal.update(plan=plan, idx=0, X=[], y=[], msg="", busy=False)
+
+    def finish_calibration():
+        cal["busy"] = True
+        try:
+            Xc, yc = np.array(cal["X"]), np.array(cal["y"])
+            X = np.vstack([bundle["X"], Xc])
+            y = np.concatenate([bundle["y"], yc])
+            w = np.r_[np.ones(len(bundle["y"])), np.full(len(yc), cal_weight)]
+            m = make_model(bundle.get("kind", "hgb"))
+            if bundle.get("kind", "hgb") in ("hgb", "forest"):
+                m.fit(X, y, sample_weight=w)
+            else:
+                m.fit(X, y, **{f"{m.steps[-1][0]}__sample_weight": w})
+            with lock:
+                det.model = m
+            cal["msg"] = f"calibrated with {len(yc)} reps - go!"
+            print(f"calibration done: retrained on {len(y)} examples ({len(yc)} from you, weight {cal_weight:g})",
+                  flush=True)
+        except Exception as e:
+            cal["msg"] = f"calibration failed ({e}) - using the original model"
+            print("calibration failed:", e, flush=True)
+        cal["plan"], cal["busy"] = [], False
+
+    start_calibration()
     events = collections.deque(maxlen=8)          # all classified segments
     stats = dict(count=0, rssi=0)
     stop = threading.Event()
@@ -285,13 +559,11 @@ def live(port, model_path, media_keys, baud):
     def reader():
         with serial.Serial(port, baud, timeout=1) as ser:
             ser.reset_input_buffer()
-            pending = b""
+            reader = csi_stream.LineReader()     # binary frames or text lines
             while not stop.is_set():
-                pending += ser.read(ser.in_waiting or 1)
-                *lines, pending = pending.split(b"\n")
-                for ln in lines:
-                    parts = ln.decode("ascii", errors="ignore").strip().split(",")
-                    if len(parts) != 9 or parts[0] != "CSI":
+                for ln in reader.feed(ser.read(ser.in_waiting or 1)):
+                    parts = ln.strip().split(",")
+                    if len(parts) not in (9, 10) or parts[0] != "CSI":
                         continue
                     raw = csi_format.decode_hex(parts[8])
                     if raw is None:
@@ -302,7 +574,17 @@ def live(port, model_path, media_keys, baud):
                     stats["count"] += 1
                     stats["rssi"] = parts[3]
                     with lock:
-                        d = det.push(time.time(), csi_format.amplitudes(raw))
+                        d = det.push(time.time(), csi_format.amplitudes(raw), float(parts[3]))
+                    if d and cal["plan"] and cal["idx"] < len(cal["plan"]):
+                        if d["end"] - d["start"] >= 0.5:       # ignore tiny fidgets
+                            g = cal["plan"][cal["idx"]]
+                            cal["X"].append(feat(d, det.mode))
+                            cal["y"].append(g)
+                            cal["idx"] += 1
+                            print(f"calibration {cal['idx']}/{len(cal['plan'])}: {g}", flush=True)
+                            if cal["idx"] == len(cal["plan"]):
+                                threading.Thread(target=finish_calibration, daemon=True).start()
+                        continue
                     if d:
                         events.appendleft(d)
                         try:
@@ -333,8 +615,8 @@ def live(port, model_path, media_keys, baud):
     ax_bar.set_yticks(range(len(classes)), [names.get(c, c) for c in classes])
     ax_bar.invert_yaxis()
     ax_bar.set_xlim(0, 1)
-    ax_bar.axvline(MIN_CONF, ls=":", color="#e76f51", lw=1)
-    ax_bar.set_xticks([0, 0.25, 0.5, MIN_CONF, 0.75, 1], ["0", "25%", "50%", "fire", "75%", "100%"])
+    ax_bar.axvline(det.min_conf, ls=":", color="#e76f51", lw=1)
+    ax_bar.set_xticks([0, 0.25, det.min_conf, 1], ["0", "25%", "fire", "100%"])
     bar_txt = [ax_bar.text(0.01, k, "", va="center", fontsize=9) for k in range(len(classes))]
     ax = fig.add_axes([0.08, 0.07, 0.88, 0.30])
     (mline,) = ax.plot([], [], lw=0.8, color="#2a9d8f")
@@ -387,9 +669,41 @@ def live(port, model_path, media_keys, baud):
                 bar_txt[k].set_text(f"{v:.0%}")
         gate = {"armed": "ready (quiet)", "event": "movement…"}[state]
         status.set_text(f"{last['rate']:.0f} pkt/s   RSSI {stats['rssi']} dBm   detector: {gate}"
-                        + ("   media keys ON" if media_keys else ""))
+                        + ("   media keys ON" if media_keys else "") + "      [C] recalibrate  [S] skip")
+        if cal["plan"]:
+            if now < cal["countdown"]:
+                big.set_text(f"get still - {int(np.ceil(cal['countdown'] - now))}")
+                small.set_text("hands in your lap; the detector re-measures the room next")
+            elif cal["busy"] or cal["idx"] >= len(cal["plan"]):
+                big.set_text("calibrating…")
+                small.set_text("retraining with your reps")
+            elif det.thr is None:
+                big.set_text("CALIBRATION")
+                small.set_text("hold still a few seconds while the detector learns the room")
+            else:
+                g = cal["plan"][cal["idx"]]
+                big.set_text(f"do a {CAL_PROMPTS[g]}")
+                small.set_text(f"calibration {cal['idx'] + 1} of {len(cal['plan'])}  -  hands in your lap after each"
+                               + ("   (moving…)" if state == "event" else ""))
+            big.set_color("#6a4c93")
+        elif cal["msg"]:
+            small.set_text(cal["msg"])
+            if now - last.setdefault("msg_t", now) > 4:
+                cal["msg"] = ""
         return ()
 
+    def on_key(e):
+        if e.key == "c":
+            # 3 s warning, then re-measure the room baseline before the calibration prompts
+            cal["countdown"] = time.time() + 3.0
+            with lock:
+                det.reset_baseline(cal["countdown"])
+            start_calibration()
+            last.pop("msg_t", None)
+        elif e.key == "s" and cal["plan"]:
+            cal.update(plan=[], msg="calibration skipped - using the trained model")
+
+    fig.canvas.mpl_connect("key_press_event", on_key)
     _anim = FuncAnimation(fig, update, interval=100, cache_frame_data=False)
     plt.show()
     stop.set()
@@ -401,22 +715,30 @@ def main():
     t = sub.add_parser("train")
     t.add_argument("sessions", nargs="+")
     t.add_argument("-o", "--out", default=DEFAULT_MODEL)
-    r = sub.add_parser("replay")
-    r.add_argument("sessions", nargs="+")
-    r.add_argument("--model", default=DEFAULT_MODEL)
+    t.add_argument("--kind", default="logreg", choices=MODEL_KINDS)
+    t.add_argument("--min-conf", type=float, default=MIN_CONF)
+    t.add_argument("--mode", default="quiet", choices=["segment", "quiet", "onset"])
+    e = sub.add_parser("evaluate", help="leave-one-session-out comparison of models and thresholds")
+    e.add_argument("sessions", nargs="+", help="sessions to hold out in turn")
+    e.add_argument("--extra", nargs="*", default=[], help="sessions always used for training only")
+    e.add_argument("--train-best", action="store_true", help="then train the best setting on everything")
+    e.add_argument("-o", "--out", default=DEFAULT_MODEL)
     lv = sub.add_parser("live")
     lv.add_argument("port")
     lv.add_argument("--model", default=DEFAULT_MODEL)
     lv.add_argument("--media-keys", action="store_true", help="press Windows media keys on detections")
+    lv.add_argument("--calibrate", type=int, default=2, help="reps of each gesture to calibrate with (0 = skip)")
+    lv.add_argument("--cal-weight", type=float, default=1.0, help="weight of calibration reps vs training data")
     lv.add_argument("--baud", type=int, default=921600)
     a = ap.parse_args()
     if a.cmd == "train":
-        train(a.sessions, a.out)
-    elif a.cmd == "replay":
-        for p in a.sessions:
-            replay(p, a.model)
+        train(a.sessions, a.out, a.kind, a.min_conf, a.mode)
+    elif a.cmd == "evaluate":
+        mode, kind, conf = evaluate(a.sessions, a.extra)
+        if a.train_best:
+            train(a.sessions + a.extra, a.out, kind, conf, mode)
     else:
-        live(a.port, a.model, a.media_keys, a.baud)
+        live(a.port, a.model, a.media_keys, a.baud, a.calibrate, a.cal_weight)
 
 
 if __name__ == "__main__":

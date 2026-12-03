@@ -1,12 +1,14 @@
-// Two-board setup: one ESP32-S3 transmits, the other measures CSI.
+// Two-board setup over ESP-NOW (no Wi-Fi network involved).
 //
-// tx: broadcasts a small ESP-NOW packet TX_RATE_HZ times per second on a fixed
-//     channel, PHY rate and power. No Wi-Fi network or hotspot involved.
-//     LED blinks once per second while sending.
-// rx: listens on the same channel. Every packet carrying our CSI_MAGIC gives one
-//     CSI line; <seq> in the line is the transmitter's counter, so gaps = lost
-//     packets and several receivers can be lined up by seq later.
-//     The receiver locks onto the first transmitter it hears (MAC is printed).
+// tx:  broadcasts a small ESP-NOW packet TX_RATE_HZ times per second on a fixed
+//      channel, PHY rate and power. LED blinks once per second while sending.
+// rx:  listens on the same channel. Every packet carrying our CSI_MAGIC gives one
+//      CSI line; <seq> in the line is the transmitter's counter, so gaps = lost
+//      packets and several receivers can be lined up by seq later.
+//      The receiver locks onto the first transmitter it hears (MAC is printed).
+// trx: both at once, flashed on BOTH boards. Each board broadcasts its own packets
+//      and prints the CSI of the other board's packets, so plugging both boards into
+//      the laptop records the link in both directions at once.
 
 #include "csi_common.h"
 #include "config.h"
@@ -19,11 +21,12 @@
 #include "esp_mac.h"
 #include "esp_now.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 #include "driver/gpio.h"
 
 #define LED_GPIO 21   // XIAO ESP32-S3 user LED (active low)
 
-#if defined(CSI_ROLE_TX) || defined(CSI_ROLE_RX)
+#if defined(CSI_ROLE_TX) || defined(CSI_ROLE_RX) || defined(CSI_ROLE_TRX)
 static void radio_init(void)
 {
     wifi_base_init();
@@ -46,17 +49,17 @@ static void print_identity(const char *tag, const char *role)
 #endif
 
 // ======================================================================= tx
-#if defined(CSI_ROLE_TX)
+#if defined(CSI_ROLE_TX) || defined(CSI_ROLE_TRX)
 
 static const char *TAG_TX = "tx";
+static uint8_t s_bcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
-void role_tx_espnow(void)
+static void tx_setup(void)
 {
-    radio_init();
     ESP_ERROR_CHECK(esp_wifi_set_max_tx_power(TX_POWER_QDBM));
 
     esp_now_peer_info_t peer = {0};
-    memset(peer.peer_addr, 0xff, 6);   // broadcast: any receiver can listen
+    memcpy(peer.peer_addr, s_bcast, 6);   // broadcast: any receiver can listen
     peer.channel = CSI_CHANNEL;
     peer.ifidx = WIFI_IF_STA;
     ESP_ERROR_CHECK(esp_now_add_peer(&peer));
@@ -72,10 +75,10 @@ void role_tx_espnow(void)
 
     gpio_reset_pin(LED_GPIO);
     gpio_set_direction(LED_GPIO, GPIO_MODE_OUTPUT);
+}
 
-    esp_log_level_set("*", ESP_LOG_WARN);
-    print_identity(TAG_TX, "transmitter");
-
+static void tx_loop(void *arg)
+{
     csi_tx_payload_t pl = {.magic = CSI_MAGIC, .seq = 0};
     const TickType_t period = pdMS_TO_TICKS(1000 / TX_RATE_HZ);
     TickType_t last = xTaskGetTickCount();
@@ -84,8 +87,14 @@ void role_tx_espnow(void)
 
     while (true) {
         vTaskDelayUntil(&last, period);
+#if defined(CSI_ROLE_TRX)
+        // Two boards booted together send on the same 10 ms grid; a board misses the
+        // other's frame while it is switching back from transmitting. Random 0-3 ms
+        // jitter per packet keeps the two schedules from lining up.
+        vTaskDelay(pdMS_TO_TICKS(esp_random() % 4));
+#endif
         pl.tx_us = (uint32_t)esp_timer_get_time();
-        if (esp_now_send(peer.peer_addr, (const uint8_t *)&pl, sizeof(pl)) != ESP_OK) {
+        if (esp_now_send(s_bcast, (const uint8_t *)&pl, sizeof(pl)) != ESP_OK) {
             errors++;
         }
         pl.seq++;
@@ -94,20 +103,35 @@ void role_tx_espnow(void)
 
         int64_t now = esp_timer_get_time();
         if (now - window_t0 >= 5000000) {
+#if defined(CSI_ROLE_TX)   // a trx board keeps its USB output for CSI lines
             ESP_LOGW(TAG_TX, "sent %" PRIu32 " packets total, %.0f pkt/s, %" PRIu32 " send errors",
                      pl.seq, window_sent * 1e6 / (double)(now - window_t0), errors);
+#else
+            if (errors) ESP_LOGW(TAG_TX, "%" PRIu32 " send errors in 5 s", errors);
+#endif
             window_sent = 0;
             errors = 0;
             window_t0 = now;
         }
     }
 }
+#endif
+
+#if defined(CSI_ROLE_TX)
+void role_tx_espnow(void)
+{
+    radio_init();
+    tx_setup();
+    esp_log_level_set("*", ESP_LOG_WARN);
+    print_identity(TAG_TX, "transmitter");
+    tx_loop(NULL);
+}
 #else
 void role_tx_espnow(void) {}
 #endif
 
 // ======================================================================= rx
-#if defined(CSI_ROLE_RX)
+#if defined(CSI_ROLE_RX) || defined(CSI_ROLE_TRX)
 
 static const char *TAG_RX = "rx";
 static uint8_t s_tx_mac[6];
@@ -132,7 +156,7 @@ static void csi_cb(void *ctx, wifi_csi_info_t *info)
     if (!info || !info->buf) return;
     if (s_locked && memcmp(info->mac, s_tx_mac, 6) != 0) return;
     const csi_tx_payload_t *pl = find_payload(info->payload, info->payload_len);
-    if (!pl) return;   // not one of our transmitter's packets
+    if (!pl) return;   // not one of our transmitters' packets
     if (!s_locked) {
         memcpy(s_tx_mac, info->mac, 6);
         s_locked = true;
@@ -143,19 +167,18 @@ static void csi_cb(void *ctx, wifi_csi_info_t *info)
     s_rx_count++;
 }
 
-void role_rx_espnow(void)
+static void rx_setup(void)
 {
-    radio_init();
     // Promiscuous mode makes sure every frame on the channel reaches the CSI
-    // engine; the callback above keeps only our transmitter's packets.
+    // engine; the callback above keeps only the other board's packets.
     wifi_promiscuous_filter_t f = {.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA};
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous_filter(&f));
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
     csi_capture_start(csi_cb);
+}
 
-    esp_log_level_set("*", ESP_LOG_WARN);
-    print_identity(TAG_RX, "receiver");
-
+static void rx_monitor(void)
+{
     bool announced = false;
     uint32_t last = 0;
     while (true) {
@@ -171,6 +194,28 @@ void role_rx_espnow(void)
         }
         last = n;
     }
+}
+#endif
+
+#if defined(CSI_ROLE_RX)
+void role_rx_espnow(void)
+{
+    radio_init();
+    rx_setup();
+    esp_log_level_set("*", ESP_LOG_WARN);
+    print_identity(TAG_RX, "receiver");
+    rx_monitor();
+}
+#elif defined(CSI_ROLE_TRX)
+void role_rx_espnow(void)   // trx: send and receive on one board
+{
+    radio_init();
+    tx_setup();
+    rx_setup();
+    esp_log_level_set("*", ESP_LOG_WARN);
+    print_identity(TAG_RX, "transceiver");
+    xTaskCreate(tx_loop, "tx", 4096, NULL, 6, NULL);
+    rx_monitor();
 }
 #else
 void role_rx_espnow(void) {}

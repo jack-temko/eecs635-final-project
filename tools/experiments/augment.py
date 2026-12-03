@@ -1,6 +1,6 @@
 """Physics-motivated augmentation for CSI amplitude windows + cross-session test.
 
-    python tools/augment.py SESSION_A SESSION_B [...]
+    python tools/experiments/augment.py SESSION_A SESSION_B [...]
 
 Each augmentation imitates a real source of variation between recordings:
 
@@ -23,6 +23,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # tools/
 from analyze_session import (Session, find_onset, features, motion_score, MODELS,  # noqa: E402
                              GESTURES, CLASSES, WIN_S)
 

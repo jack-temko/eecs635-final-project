@@ -73,3 +73,12 @@ def complex_csi(raw, field="auto"):
     _, first, n_slots, idx = _mode(raw, field)
     seg = raw[2 * first: 2 * (first + n_slots)].astype(np.float32)
     return (seg[1::2] + 1j * seg[0::2])[idx]
+
+
+def open_csv(path):
+    """Open a session CSV for reading, falling back to the compressed path + ".gz"."""
+    import gzip
+    import os
+    if not os.path.exists(path) and os.path.exists(path + ".gz"):
+        return gzip.open(path + ".gz", "rt", newline="")
+    return open(path, newline="")

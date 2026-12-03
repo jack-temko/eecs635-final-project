@@ -40,6 +40,7 @@ typedef struct {
     uint8_t  rate;
     uint8_t  sig_mode;
     uint8_t  first_word_invalid;
+    int8_t   noise_floor;
     uint16_t len;
     int8_t   buf[CSI_MAX_LEN];
 } csi_pkt_t;
@@ -64,8 +65,13 @@ void board_init(void)
     };
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb_cfg));
     usb_serial_jtag_vfs_use_driver();
+    // Send bytes as-is: the default turns every 0x0A into "\r\n", which corrupts
+    // binary frames (log lines still end in \n, which every tool accepts).
+    usb_serial_jtag_vfs_set_tx_line_endings(ESP_LINE_ENDINGS_LF);
 }
 
+#if CSI_TEXT_OUTPUT
+// Text output: one "CSI,..." hex line per measurement (the original format).
 static void print_task(void *arg)
 {
     static const char hex[] = "0123456789abcdef";
@@ -83,11 +89,49 @@ static void print_task(void *arg)
             line[n++] = hex[b >> 4];
             line[n++] = hex[b & 0xf];
         }
-        line[n++] = '\n';
+        line[n++] = '
+';
         fwrite(line, 1, n, stdout);
         fflush(stdout);
     }
 }
+#else
+// Binary output (default): half the bytes of hex text. Frame layout, little-endian:
+//   0xC5 0x1A                       sync (never appears in the ASCII log lines)
+//   u16 len                         CSI payload bytes
+//   u32 seq, u32 ts_us
+//   i8 rssi, u8 rate, u8 sig_mode, u8 first_word_invalid, i8 noise_floor (dBm)
+//   len bytes                       CSI payload (int8 [imag, real] pairs)
+//   u8 checksum                     sum of every byte after the sync, mod 256
+// tools/csi_stream.py turns frames back into the same "CSI,..." lines, so recordings
+// and every analysis tool are unchanged. Log lines stay plain text in between.
+static void print_task(void *arg)
+{
+    static uint8_t frame[2 + 15 + CSI_MAX_LEN + 1];
+    csi_pkt_t p;
+
+    while (true) {
+        xQueueReceive(s_queue, &p, portMAX_DELAY);
+        uint8_t *f = frame;
+        *f++ = 0xC5;
+        *f++ = 0x1A;
+        memcpy(f, &p.len, 2);   f += 2;
+        memcpy(f, &p.seq, 4);   f += 4;
+        memcpy(f, &p.ts_us, 4); f += 4;
+        *f++ = (uint8_t)p.rssi;
+        *f++ = p.rate;
+        *f++ = p.sig_mode;
+        *f++ = p.first_word_invalid;
+        *f++ = (uint8_t)p.noise_floor;
+        memcpy(f, p.buf, p.len); f += p.len;
+        uint8_t sum = 0;
+        for (const uint8_t *q = frame + 2; q < f; q++) sum += *q;
+        *f++ = sum;
+        fwrite(frame, 1, f - frame, stdout);
+        fflush(stdout);
+    }
+}
+#endif
 
 void csi_output_start(void)
 {
@@ -104,6 +148,7 @@ void csi_output_push(uint32_t seq, const wifi_csi_info_t *info)
     p.rate = info->rx_ctrl.rate;
     p.sig_mode = info->rx_ctrl.sig_mode;
     p.first_word_invalid = info->first_word_invalid;
+    p.noise_floor = info->rx_ctrl.noise_floor;
     p.len = info->len > CSI_MAX_LEN ? CSI_MAX_LEN : info->len;
     memcpy(p.buf, info->buf, p.len);
     if (xQueueSend(s_queue, &p, 0) != pdTRUE) s_dropped++;
@@ -138,8 +183,81 @@ static void csi_apply_config(bool merge, int shift)
     ESP_ERROR_CHECK(esp_wifi_set_csi_config(&c));
 }
 
-// Serial commands from the laptop (tools/scale_sweep.py):
+#if defined(CSI_ROLE_RX)
+#define ROLE_NAME "rx"
+#elif defined(CSI_ROLE_TRX)
+#define ROLE_NAME "trx"
+#elif defined(CSI_ROLE_RX_HOTSPOT)
+#define ROLE_NAME "rx_hotspot"
+#else
+#define ROLE_NAME "tx"
+#endif
+
+// One line describing this build; the recorder saves it in every session's meta.json.
+static void print_info(void)
+{
+    printf("INFO,role=%s,bandwidth_mhz=%d,channel=%d,second=%s,htltf=%d,tx_rate_hz=%d,output=%s,"
+           "built=%s %s\n",
+           ROLE_NAME, CSI_BANDWIDTH_MHZ, CSI_CHANNEL,
+           CSI_SECOND_CHAN == WIFI_SECOND_CHAN_ABOVE ? "above" :
+           CSI_SECOND_CHAN == WIFI_SECOND_CHAN_BELOW ? "below" : "none",
+           CSI_USE_HTLTF, TX_RATE_HZ, CSI_TEXT_OUTPUT ? "text" : "binary", __DATE__, __TIME__);
+    fflush(stdout);
+}
+
+#if defined(CSI_ROLE_RX) || defined(CSI_ROLE_TRX)
+// Channel survey: listen on each 2.4 GHz channel for SCAN_MS and count other people's
+// traffic (our own rig's packets are skipped). CSI output pauses during the scan.
+#define SCAN_MS 1500
+static volatile uint32_t s_scan_frames, s_scan_bytes;
+static volatile int s_scan_max_rssi;
+
+static void scan_cb(void *buf, wifi_promiscuous_pkt_type_t type)
+{
+    const wifi_promiscuous_pkt_t *pkt = buf;
+    const uint8_t *p = pkt->payload;
+    uint16_t len = pkt->rx_ctrl.sig_len;
+    for (int i = 0; i + 4 <= len && i < 64; i++) {      // skip our transmitter's packets
+        uint32_t m;
+        memcpy(&m, p + i, 4);
+        if (m == CSI_MAGIC) return;
+    }
+    s_scan_frames++;
+    s_scan_bytes += len;
+    if (pkt->rx_ctrl.rssi > s_scan_max_rssi) s_scan_max_rssi = pkt->rx_ctrl.rssi;
+}
+
+static void channel_scan(void)
+{
+    ESP_ERROR_CHECK(esp_wifi_set_csi(false));
+    wifi_promiscuous_filter_t all = {.filter_mask = WIFI_PROMIS_FILTER_MASK_ALL};
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous_filter(&all));
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous_rx_cb(scan_cb));
+    ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20));
+    for (int ch = 1; ch <= 13; ch++) {
+        if (esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE) != ESP_OK) continue;
+        s_scan_frames = s_scan_bytes = 0;
+        s_scan_max_rssi = -127;
+        vTaskDelay(pdMS_TO_TICKS(SCAN_MS));
+        printf("SCAN,%d,%" PRIu32 ",%" PRIu32 ",%d\n", ch, s_scan_frames, s_scan_bytes,
+               s_scan_frames ? s_scan_max_rssi : 0);
+        fflush(stdout);
+    }
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous_rx_cb(NULL));
+    wifi_promiscuous_filter_t f = {.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA};
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous_filter(&f));
+    ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_STA, CSI_BANDWIDTH_MHZ == 40 ? WIFI_BW_HT40 : WIFI_BW_HT20));
+    ESP_ERROR_CHECK(esp_wifi_set_channel(CSI_CHANNEL, CSI_SECOND_CHAN));
+    ESP_ERROR_CHECK(esp_wifi_set_csi(true));
+    printf("SCAN_DONE\n");
+    fflush(stdout);
+}
+#endif
+
+// Serial commands from the laptop:
 //   "CFG <merge 0|1> <shift -1..15>\n"  -> reply "CFG_OK,<merge>,<shift>"
+//   "INFO"                              -> one "INFO,..." line with this build's settings
+//   "SCAN"                              -> "SCAN,<ch>,<frames>,<bytes>,<max rssi>" per channel, then SCAN_DONE
 static void cmd_task(void *arg)
 {
     char line[48];
@@ -154,6 +272,16 @@ static void cmd_task(void *arg)
         line[n] = 0;
         n = 0;
         int merge, shift;
+        if (strcmp(line, "INFO") == 0) {
+            print_info();
+            continue;
+        }
+#if defined(CSI_ROLE_RX) || defined(CSI_ROLE_TRX)
+        if (strcmp(line, "SCAN") == 0) {
+            channel_scan();
+            continue;
+        }
+#endif
         if (sscanf(line, "CFG %d %d", &merge, &shift) == 2 && shift >= -1 && shift <= 15) {
             csi_apply_config(merge != 0, shift);
             printf("CFG_OK,%d,%d\n", merge != 0, shift);

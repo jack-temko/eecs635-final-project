@@ -1,6 +1,6 @@
 """Does signal strength (RSSI) help classification on top of normalized amplitude?
 
-    python tools/rssi_compare.py SESSION [SESSION ...]
+    python tools/experiments/rssi_compare.py SESSION [SESSION ...]
 
 Per-packet amplitude normalization removes the receiver's gain changes, but it also
 removes how much the hand *blocks* the link. A still palm in the line barely changes
@@ -19,6 +19,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # tools/
 import analyze_session as A  # noqa: E402
 
 

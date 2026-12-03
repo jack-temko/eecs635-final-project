@@ -7,7 +7,14 @@
 
 // Packets per second the transmitter sends = CSI samples per second at the receiver.
 // 100 matches the phone-hotspot recordings; the tools assume ~100.
-#define TX_RATE_HZ         100
+#ifndef TX_RATE_HZ
+#define TX_RATE_HZ         100   // packets per second (override with -DTX_RATE_HZ=200)
+#endif
+
+// USB output format: binary frames by default; -DCSI_TEXT_OUTPUT=1 for the old hex lines.
+#ifndef CSI_TEXT_OUTPUT
+#define CSI_TEXT_OUTPUT    0
+#endif
 
 // Fixed transmit power in units of 0.25 dBm (52 = 13 dBm). Fixed so every session matches.
 #define TX_POWER_QDBM      52

@@ -1,6 +1,6 @@
 """Does CSI phase add information on top of amplitude?
 
-    python tools/phase_compare.py SESSION [SESSION ...]
+    python tools/experiments/phase_compare.py SESSION [SESSION ...]
 
 Raw ESP32 phase is dominated by per-packet hardware offsets: carrier frequency
 offset (CFO, a constant phase on every subcarrier) and timing / sampling offsets
@@ -22,6 +22,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # tools/
 import csi_format  # noqa: E402
 import analyze_session as A  # noqa: E402
 

@@ -16,3 +16,7 @@ data/.last_setup.json
 
 # Trained models (regenerate with tools/gesture_live.py train)
 models/
+
+# Overnight background (no-gesture) recordings: large, kept locally for tools/false_rate.py
+data/jack/20261203_033709_apartment/
+data/jack/20261203_040751_apartment/

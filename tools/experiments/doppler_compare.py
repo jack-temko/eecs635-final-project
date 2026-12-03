@@ -1,6 +1,6 @@
 """Do denoising and Doppler (speed) features help classification?
 
-    python tools/doppler_compare.py SESSION [SESSION ...]
+    python tools/experiments/doppler_compare.py SESSION [SESSION ...]
 
 Feature sets, all from per-packet-normalized amplitude, onset-aligned windows:
   amp           the 31 handcrafted features analyze_session.py uses
@@ -20,6 +20,7 @@ import numpy as np
 from scipy.signal import butter, sosfiltfilt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # tools/
 import analyze_session as A  # noqa: E402
 
 FS = 50.0                                 # uniform resampling rate (Hz)
