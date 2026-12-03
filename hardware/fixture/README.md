@@ -5,7 +5,7 @@
 - Antennas face each other, **340 mm** face to face, centered **100 mm** above the table.
 - Two L-shaped halves (`rx_half` = end **A**, `tx_half` = end **B**; either end can hold the receiver). Each is a tower with a foot plus half the rail. A dovetail and a printed pin join the halves into one rigid piece.
 - Each board slides down into a vertical slot on the **back** of its tower, so the board and its cables stay behind the antenna plane and out of the link. The slot has rails with lips over the PCB's long edges and a ledge at the bottom.
-- The rail top has three plain full-width lines: the two hand-stop limits of the gesture zone, **9.5 cm** and **24.5 cm** from the A antenna face, and the centre at **17 cm** (on the joint). The zone is centered between the antennas, so it's the same whichever end holds the receiver.
+- The rail top has three plain full-width lines: the hand-stop limits **25 mm in front of each antenna face**, and the **centre** at 170 mm (on the joint). Sweeps go between the two outer lines; the palm target is the centre line. It's symmetric, so either end can hold the receiver.
 - Between the solid sections, the rail is two parallel bars braced by a zigzag of diagonal struts (a Warren truss). It's stiff but uses much less plastic. The rail stays solid at the A/B labels, at the zone lines and around the joint.
 - Each foot is a plain plate behind its tower, as wide as the tower; the rail carries the front. Two thin tabs either side of the rail, next to the joint, take a strip of painter's tape to hold the rig to the table.
 
@@ -58,7 +58,7 @@ Before printing at 1500 mm/s², check that the belts are tight and the roller nu
 ## Using it
 
 - **Hand height:** the link runs between the two antenna centers, 100 mm above the rail top, at the crosshair on each tower.
-- **Gesture zone:** gestures go between the two outer rail lines (9.5–24.5 cm from either antenna), centered on the middle line.
+- **Gesture zone:** sweeps go nearly tower to tower but stop at the outer rail lines, 25 mm from each antenna (closer than ~1 cm detunes the flat antenna). The palm target is the centre line, which is also the most sensitive spot (widest part of the first Fresnel zone, ~10 cm radius). Keep the hand at antenna height.
   - Swipe crosses the line once.
   - Push moves along the line toward/away from one antenna. Use the same direction every session.
   - Circle is centered on the line.

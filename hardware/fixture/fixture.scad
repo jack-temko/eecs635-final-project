@@ -79,9 +79,9 @@ pin_d       = 5;    // 4 was too weak
 pin_clear   = 0.6;  // hole = pin_d + pin_clear (5 mm pin at 0.4 didn't fit); teardrop hole
 
 /* [Markings] */
-zone_w     = 150;   // gesture zone length, centred between the antennas so
-zone_start = (spacing - zone_w) / 2;   // either end can be the receiver
-zone_end   = (spacing + zone_w) / 2;   // (95-245 mm from A)
+zone_gap   = 25;    // hand-stop lines this far in front of each antenna face
+zone_start = zone_gap;                 // (sweeps go nearly tower to tower; this
+zone_end   = spacing - zone_gap;       // keeps fingers out of the near field)
 engrave    = 0.6;   // engraving depth
 font       = "Liberation Sans:style=Bold";
 
@@ -287,8 +287,8 @@ module pin_hole() {
 
 // ================================================================ markings
 module markings() {
-    // three full-width lines, no numbers: the two limits of the gesture zone
-    // and its centre
+    // three full-width lines, no numbers: the hand-stop limits 25 mm in front
+    // of each antenna, and the centre (palm target, most sensitive spot)
     for (x = [zone_start, (zone_start + zone_end) / 2, zone_end])
         translate([x - 0.6, -rail_w / 2 - 1, rail_t - engrave])
             cube([1.2, rail_w + 2, engrave + 1]);
@@ -305,12 +305,10 @@ module markings() {
 // The rail is solid at the A/B labels, the zone lines, and around the joint;
 // in between it is two parallel bars braced by a zigzag (Warren truss) of
 // diagonal struts. Walls are vertical, so it prints without support.
-label_x     = 18;
+label_x     = 11;
 // symmetric about the centre; solid at the labels, zone lines and joint
-truss_spans = [[label_x + 12, zone_start - 10],
-               [zone_start + 10, joint_x - 20],
-               [joint_x + 20, zone_end - 10],
-               [zone_end + 10, spacing - label_x - 12]];
+truss_spans = [[zone_start + 10, joint_x - 20],
+               [joint_x + 20, zone_end - 10]];
 
 module truss_windows_2d() {
     yi = rail_w / 2 - bar_w;            // inner edge of the bars
