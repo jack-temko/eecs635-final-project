@@ -2,8 +2,9 @@
 
     python tools/dataset.py            # list included and excluded sessions
 
-Two filters:
+Three filters:
   * whole sessions listed in data/exclude.txt (empty sessions, badly set-up rigs, ...)
+  * single gestures of a session, when a line in exclude.txt names them after the pattern
   * single trials whose packet rate dropped below MIN_PKT_RATE (applied in
     analyze_session.Session, since it needs the packets themselves)
 """
@@ -19,16 +20,28 @@ EXCLUDE_FILE = os.path.join(DATA, "exclude.txt")
 MIN_PKT_RATE = 80
 
 
-def exclude_patterns(path=EXCLUDE_FILE):
-    """Patterns from exclude.txt, with comments and blank lines removed."""
+def exclude_rules(path=EXCLUDE_FILE):
+    """(pattern, labels) per line of exclude.txt. Empty labels = the whole session."""
     if not os.path.exists(path):
         return []
     out = []
     for line in open(path):
-        line = line.split("#", 1)[0].strip()
-        if line:
-            out.append(line.replace("\\", "/").strip("/"))
+        words = line.split("#", 1)[0].split()
+        if words:
+            out.append((words[0].replace("\\", "/").strip("/"), frozenset(words[1:])))
     return out
+
+
+def exclude_patterns(path=EXCLUDE_FILE):
+    """Patterns that exclude whole sessions."""
+    return [p for p, labels in exclude_rules(path) if not labels]
+
+
+def dropped_labels(session_dir, rules=None):
+    """Gesture labels to leave out of this session (whole-session exclusion aside)."""
+    rules = exclude_rules() if rules is None else rules
+    sid = session_id(session_dir)
+    return set().union(*[labels for p, labels in rules if labels and fnmatch.fnmatch(sid, p)])
 
 
 def session_id(session_dir):
@@ -67,11 +80,12 @@ if __name__ == "__main__":
     keep = sessions()
     print(f"{len(keep)} sessions included:")
     for s in keep:
-        print("  " + session_id(s))
+        drop = dropped_labels(s)
+        print("  " + session_id(s) + (f"  (without {', '.join(sorted(drop))})" if drop else ""))
     out = [s for s in all_sessions() if s not in keep]
     print(f"{len(out)} excluded by {os.path.relpath(EXCLUDE_FILE)}:")
     for s in out:
         print("  " + session_id(s))
-    unused = [p for p in patterns if not any(fnmatch.fnmatch(session_id(s), p) for s in all_sessions())]
+    unused = [p for p, _ in exclude_rules() if not any(fnmatch.fnmatch(session_id(s), p) for s in all_sessions())]
     if unused:
         print("patterns matching nothing (typo?): " + ", ".join(unused), file=sys.stderr)

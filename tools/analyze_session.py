@@ -121,7 +121,10 @@ class Session:
         """One record per gesture/none trial: go window, ready (pre-GO) window, label."""
         out = []
         self.low_rate = 0          # trials dropped for packet loss
+        drop = dataset.dropped_labels(self.dir)   # gestures excluded in data/exclude.txt
         for g in self.classes:
+            if g in drop:
+                continue
             for tr in np.unique(self.trial[self.label == g]):
                 if self.status.get(tr, "ok") != "ok":
                     continue

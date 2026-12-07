@@ -1,5 +1,6 @@
 # Sessions left out of training and evaluation. The files stay in the repo.
 # One pattern per line, relative to data/ (shell-style wildcards allowed).
+# Gesture names after the pattern drop only those gestures, not the session.
 # Anything after '#' is a comment: say why the session is out.
 # Read by tools/dataset.py.
 
@@ -13,3 +14,7 @@ samantha/20261206_214931_bedroom
 # Phone/hotspot recordings from before the two-board rig: different geometry,
 # weak gestures (1.0-1.6x), an old gesture set (classroom), one session with no trials.csv
 jack/20261124_*
+
+# Palm never registered: motion 1.02-1.05x and profile shift 1.2-1.6x in all 15 sessions,
+# the same as her "none" trials (Samantha's lobby palms: 2.2x / 6.6x). Swipes are fine.
+aqila/* palm
