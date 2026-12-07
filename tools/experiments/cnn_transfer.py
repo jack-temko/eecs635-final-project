@@ -226,7 +226,7 @@ def augment(w, rng, bg):
 
 
 def device():
-    """The GPU when PyTorch can use one (e.g. on Colab), else the CPU."""
+    """The GPU when PyTorch can use one, else the CPU."""
     import torch
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 

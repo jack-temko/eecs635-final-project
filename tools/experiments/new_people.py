@@ -6,8 +6,8 @@
     python tools/experiments/new_people.py jack   --seeds 3 4 5  each jack rig session held out, new people added
     python tools/experiments/new_people.py report <mode>         print a saved result again
 
-Works the same on a laptop CPU and on a GPU (Colab: notebooks/colab_train.ipynb). The network
-trains on the GPU when there is one; augmentation stays on the CPU, so run one job per CPU core.
+The network trains on the GPU when there is one; augmentation stays on the CPU, so run one job
+per CPU core.
 
 Session choice (the new people's sessions are 20 MHz, music-v2, 18 gestures + 6 stay-still each):
   - drop a session if the live detector finds < 90% of its swipes / swipe+backs, or its median
