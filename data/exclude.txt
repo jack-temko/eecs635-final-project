@@ -1,0 +1,15 @@
+# Sessions left out of training and evaluation. The files stay in the repo.
+# One pattern per line, relative to data/ (shell-style wildcards allowed).
+# Anything after '#' is a comment: say why the session is out.
+# Read by tools/dataset.py.
+
+samantha/20261207_003129_lobby     # empty: 0 trials, header-only csi.csv
+
+# Rig set up badly: swipes only 1.1-1.3x the rest level (lobby sessions reach 5-7x)
+samantha/20261206_212322_bedroom
+samantha/20261206_213350_bedroom
+samantha/20261206_214931_bedroom
+
+# Phone/hotspot recordings from before the two-board rig: different geometry,
+# weak gestures (1.0-1.6x), an old gesture set (classroom), one session with no trials.csv
+jack/20261124_*

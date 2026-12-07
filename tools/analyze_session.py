@@ -23,6 +23,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import csi_format  # noqa: E402
+import dataset  # noqa: E402
 import matplotlib
 
 matplotlib.use("Agg")
@@ -61,6 +62,8 @@ class Session:
             self.meta = json.load(open(meta_p)) if os.path.exists(meta_p) else {}
             self.name = os.path.basename(path)
             self.fig_path = os.path.join(path, "analysis.png")
+            if dataset.is_excluded(path):
+                print(f"warning: {dataset.session_id(path)} is listed in data/exclude.txt", file=sys.stderr)
         else:
             self.dir, csv_path, self.meta = os.path.dirname(path), path, {}
             self.name = os.path.splitext(os.path.basename(path))[0]
@@ -117,6 +120,7 @@ class Session:
     def _build_trials(self):
         """One record per gesture/none trial: go window, ready (pre-GO) window, label."""
         out = []
+        self.low_rate = 0          # trials dropped for packet loss
         for g in self.classes:
             for tr in np.unique(self.trial[self.label == g]):
                 if self.status.get(tr, "ok") != "ok":
@@ -124,6 +128,10 @@ class Session:
                 go = np.flatnonzero((self.label == g) & (self.trial == tr))
                 ready = np.flatnonzero((self.label == "ready") & (self.trial == tr))
                 if go.size < 50:
+                    continue
+                # packets actually received in the GO window, not the recorder's running estimate
+                if go.size / (self.t[go[-1]] - self.t[go[0]]) < dataset.MIN_PKT_RATE:
+                    self.low_rate += 1
                     continue
                 out.append(dict(label=g, trial=int(tr), go_start=self.t[go[0]], go_end=self.t[go[-1]],
                                 ready=ready if ready.size >= 20 else
@@ -271,7 +279,8 @@ def analyze(s):
           + (f" ({s.other_mode} packets of another type ignored)" if s.other_mode else ""))
     print(f"{len(s.t)} packets, {s.t[-1]:.0f} s, {s.rate:.0f} pkt/s, RSSI median {np.median(s.rssi):.0f} dBm"
           + (f", {s.bad} corrupted rows skipped" if s.bad else "")
-          + (f", {sum(v != 'ok' for v in s.status.values())} redo/aborted trials excluded" if s.status else ""))
+          + (f", {sum(v != 'ok' for v in s.status.values())} redo/aborted trials excluded" if s.status else "")
+          + (f", {s.low_rate} trials under {dataset.MIN_PKT_RATE} pkt/s dropped" if s.low_rate else ""))
     out = {}
 
     # ---- 1. detection (beep-aligned GO windows vs still windows)

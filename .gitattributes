@@ -2,3 +2,4 @@
 *.png binary
 # recordings are big generated text: no line diffs
 data/** -diff
+data/exclude.txt diff
