@@ -1,0 +1,108 @@
+{
+  "mode": "endless",
+  "person": "Aqila",
+  "location": "Home40",
+  "hand": "right",
+  "posture": "sitting",
+  "reps": 6,
+  "selfpaced_s": 90,
+  "notes": "",
+  "endless_min": 10,
+  "port": "COM6",
+  "other_s": 0,
+  "transmitter": "ESP32 board (two-board rig)",
+  "rx_side": "left",
+  "distance_cm": 34.0,
+  "rig": {
+    "name": "fixture v1",
+    "spacing_mm": 340,
+    "antenna_height_mm": 100
+  },
+  "demo": false,
+  "start_time": "2026-12-07 17:53:52",
+  "gesture_set": "music-v4",
+  "gestures": {
+    "swipe": {
+      "name": "SWIPE",
+      "how": "Pivot at the elbow: rotate your forearm up into the gap, thick part of the palm facing the beam, sweep from one tower to the other, rotate up and out",
+      "action": "next track"
+    },
+    "swipe_back": {
+      "name": "SWIPE + BACK",
+      "how": "Pivot at the elbow: rotate up into the gap, palm facing the beam, sweep to the other tower and back, then rotate up and out",
+      "action": "previous track"
+    },
+    "palm": {
+      "name": "PALM",
+      "how": "Pivot at the elbow: rotate up into the middle of the gap, palm facing the beam, hold still, rotate up and out",
+      "action": "pause / resume"
+    }
+  },
+  "paces": {
+    "swipe": [
+      {
+        "name": "fast",
+        "go_s": 2.5,
+        "tip": ""
+      },
+      {
+        "name": "normal",
+        "go_s": 3.5,
+        "tip": ""
+      },
+      {
+        "name": "slow",
+        "go_s": 4.5,
+        "tip": ""
+      }
+    ],
+    "swipe_back": [
+      {
+        "name": "fast",
+        "go_s": 3.0,
+        "tip": ""
+      },
+      {
+        "name": "normal",
+        "go_s": 4.0,
+        "tip": ""
+      },
+      {
+        "name": "slow",
+        "go_s": 5.0,
+        "tip": ""
+      }
+    ],
+    "palm": [
+      {
+        "name": "short",
+        "go_s": 2.5,
+        "tip": "hold ~1 s"
+      },
+      {
+        "name": "medium",
+        "go_s": 3.5,
+        "tip": "hold ~2 s"
+      },
+      {
+        "name": "long",
+        "go_s": 4.5,
+        "tip": "hold ~3 s"
+      }
+    ]
+  },
+  "timing": {
+    "ready_s": 0,
+    "rest_s": 2.0,
+    "baseline_s": 10
+  },
+  "order": "blocked by gesture, gesture and pace order shuffled per session",
+  "end_time": "2026-12-07 17:54:05",
+  "packets": 1273,
+  "csi_mode": "HT-LTF 40 MHz",
+  "packet_types": {
+    "HT-LTF 40 MHz": 62984
+  },
+  "ok_trials": {},
+  "redo_or_aborted": 0
+}
