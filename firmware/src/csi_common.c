@@ -185,10 +185,6 @@ static void csi_apply_config(bool merge, int shift)
 
 #if defined(CSI_ROLE_RX)
 #define ROLE_NAME "rx"
-#elif defined(CSI_ROLE_TRX)
-#define ROLE_NAME "trx"
-#elif defined(CSI_ROLE_RX_HOTSPOT)
-#define ROLE_NAME "rx_hotspot"
 #else
 #define ROLE_NAME "tx"
 #endif
@@ -205,7 +201,7 @@ static void print_info(void)
     fflush(stdout);
 }
 
-#if defined(CSI_ROLE_RX) || defined(CSI_ROLE_TRX)
+#if defined(CSI_ROLE_RX)
 // Channel survey: listen on each 2.4 GHz channel for SCAN_MS and count other people's
 // traffic (our own rig's packets are skipped). CSI output pauses during the scan.
 #define SCAN_MS 1500
@@ -276,7 +272,7 @@ static void cmd_task(void *arg)
             print_info();
             continue;
         }
-#if defined(CSI_ROLE_RX) || defined(CSI_ROLE_TRX)
+#if defined(CSI_ROLE_RX)
         if (strcmp(line, "SCAN") == 0) {
             channel_scan();
             continue;
@@ -298,13 +294,3 @@ void csi_capture_start(wifi_csi_cb_t cb)
     xTaskCreate(cmd_task, "csi_cmd", 3072, NULL, 3, NULL);
 }
 
-void csi_monitor_loop(void)
-{
-    while (true) {
-        vTaskDelay(pdMS_TO_TICKS(5000));
-        if (s_dropped) {
-            ESP_LOGW(TAG, "dropped %" PRIu32 " CSI lines (serial too slow)", s_dropped);
-            s_dropped = 0;
-        }
-    }
-}

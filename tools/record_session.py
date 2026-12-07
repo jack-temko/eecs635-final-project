@@ -1,31 +1,30 @@
-"""Guided CSI recording for the music-control gestures.
+"""Guided CSI recording for the music-control gestures on the two-board rig.
 
-    python tools/record_session.py              # auto-finds the ESP32-S3 port
+    python tools/record_session.py              # auto-finds the receiver board
     python tools/record_session.py COM11
     python tools/record_session.py --quick      # skip the setup form, reuse last answers
+    python tools/record_session.py --endless    # gestures at your own pace, label each with 1/2/3
     python tools/record_session.py --demo       # practice run with fake data, no board
 
-Close csi_live.py first (only one program can use the COM port).
+The rig must run the current firmware (40 MHz, 200 packets/s): the recorder won't start
+otherwise and shows what's wrong in red. Close csi_live.py first (one program per COM port).
 
-The screen shows a top view of the setup with an animated hand. When the screen
-turns green, the hand does the gesture at exactly the speed being recorded:
-just follow it. While resting (gray), the next movement is shown faintly with the
-hand at its starting point, and a countdown.
+GREEN screen: follow the white hand. GRAY: rest, forearm down and out of the gap; it shows
+the next gesture. A swipe that barely moved the signal, or a trial with a low packet rate,
+is flagged right away: press R to redo it.
 
-Gestures (music-v1):
-    swipe       one pass along the tx-rx line (direction alternates)  -> next track
-    swipe_back  along the line and straight back                        -> previous track
-    palm        open palm into the zone, hold still, take it away       -> pause / resume
-    none        hands in lap, still                                     (control)
-    other       free movement phase: walk around, stretch, reach        (non-gesture motion)
+Gestures (music-v4, elbow pivot):
+    swipe       one pass along the line between the boards  -> next track
+    swipe_back  along the line and straight back              -> previous track
+    palm        palm into the middle of the gap, hold, out    -> pause / resume
 
 Keys:  SPACE continue   R redo last trial   P pause / resume   ESC save & quit
 After a session, SPACE starts the next one right away with the same setup.
 
 Output per session: data/<person>/<YYYYmmdd_HHMMSS>_<location>/
     csi.csv     every CSI packet with the label + trial id active when it arrived
-    trials.csv  one row per trial: label, pace, direction, timing, status, motion ratio
-    meta.json   who / where / setup, gesture definitions, timing
+    trials.csv  one row per trial: label, pace, direction, timing, status, motion, warning
+    meta.json   who / where / rig / firmware, gesture definitions, timing
 """
 
 import argparse
@@ -95,7 +94,13 @@ REST_S, BASELINE_S = 2.0, 10
 RIG = dict(name="fixture v1", spacing_mm=340, antenna_height_mm=100)
 COLORS = {"idle": "#264653", "go": "#1b7f5b", "rest": "#3d4451", "still": "#5a5f6b", "other": "#6a4c93",
           "pause": "#8b1e1e"}
-MOVING_LABELS = ("swipe", "swipe_back", "palm", "other")
+MOVING_LABELS = ("swipe", "swipe_back", "palm", "other", "selfpaced")
+# The rig must run the current firmware: 40 MHz HT-LTF (384-byte CSI) at 200 packets/s.
+RIG_MODE = "HT-LTF 40 MHz"
+RIG_RATE = 200
+MIN_RATE = 150                # below this the session is flagged (and a trial gets a warning)
+MIN_SWIPE_MOTION = 1.5        # swipes on the rig reach 2.8-4.8x the rest; under 1.5x the hand likely missed the gap
+NAME_OF = {"swipe": "swipe", "swipe_back": "swipe + back", "palm": "palm", "other": "not a gesture"}
 
 
 # ----------------------------------------------------------------- data source
@@ -113,6 +118,8 @@ class Source:
         self.type_counts = collections.Counter()
         self.info = {}            # firmware settings from the board's INFO reply
         self.mode = "waiting for data"
+        self.det = None           # endless mode: live movement segmenter (gesture_live.Detector)
+        self.moves = collections.deque(maxlen=50)   # (start, end) of movements it found
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.port, self.baud = port, baud
@@ -149,19 +156,19 @@ class Source:
                 self.stop.wait(1.0)
 
     def _fake_lines(self):
-        k, seq, t0 = np.arange(64), 0, time.time()
+        k, seq, t0 = np.arange(192), 0, time.time()
         base = 35 + 15 * np.sin(k / 5)
         while not self.stop.is_set():
-            time.sleep(max(0.0, t0 + seq * 0.01 - time.time()))  # hold ~100 pkt/s on average
+            time.sleep(max(0.0, t0 + seq / RIG_RATE - time.time()))  # same rate and format as the rig
             seq += 1
-            a = base + np.random.randn(64) * 0.6
+            a = base + np.random.randn(192) * 0.6
             if self.label in MOVING_LABELS:
                 a += 12 * np.sin(k / 3 + time.time() * 9)
-            ph = np.random.uniform(0, 2 * np.pi, 64)
-            buf = np.empty(128, np.int8)
+            ph = np.random.uniform(0, 2 * np.pi, 192)
+            buf = np.empty(384, np.int8)
             buf[0::2] = np.clip(a * np.sin(ph), -127, 127)
             buf[1::2] = np.clip(a * np.cos(ph), -127, 127)
-            yield f"CSI,{seq},{int((time.time() - t0) * 1e6)},-50,11,1,0,128,{buf.tobytes().hex()}\n"
+            yield f"CSI,{seq},{int((time.time() - t0) * 1e6)},-50,11,1,0,384,{buf.tobytes().hex()}\n"
 
     def _run(self):
         for line in (self._fake_lines() if self.fake else self._serial_lines()):
@@ -180,8 +187,7 @@ class Source:
             except ValueError:
                 continue
             now = time.time()
-            # Every packet is saved; the live motion meter follows the most common
-            # packet type (a phone hotspot mixes beacons in with ping replies).
+            # Every packet is saved; the live motion meter follows the most common packet type.
             n = len(raw)
             self.type_counts[n] += 1
             if n == self.type_counts.most_common(1)[0][0]:
@@ -193,6 +199,13 @@ class Source:
                     w = np.array(self.amp)[-20:]
                     self.motion.append((now, float((w.std(0) / (w.mean(0) + 1e-6)).mean())))
                 self.mode = csi_format.mode_name(n)
+                if self.det is not None:
+                    try:
+                        d = self.det.push(now, a, rssi)
+                        if d:
+                            self.moves.append((d["start"], d["end"]))
+                    except Exception as e:       # never let the segmenter stop recording
+                        print("segmenter:", e)
             self.count += 1
             self.rssi = rssi
             with self.lock:
@@ -225,59 +238,57 @@ def find_port():
 
 # ----------------------------------------------------------------- setup dialog
 class SetupDialog(QDialog):
+    """Only what can change between sessions. The rig itself (two ESP32 boards, 34 cm apart,
+    40 MHz) is fixed and saved in every meta.json automatically."""
+
     def __init__(self, last):
         super().__init__()
-        self.setWindowTitle("CSI recording - session setup")
+        self.setWindowTitle("New recording")
+        self.setMinimumWidth(460)
         f = QFormLayout(self)
+        self.mode = QComboBox()
+        self.mode.addItems(["Endless - your own pace, label each with 1/2/3", "Guided - timed trials"])
+        self.mode.setCurrentIndex(0 if last.get("mode", "endless") == "endless" else 1)
         self.name = QLineEdit(last.get("person", ""))
         self.location = QLineEdit(last.get("location", ""))
-        self.location.setPlaceholderText("e.g. apartment living room")
-        self.transmitter = QComboBox()
-        self.transmitter.addItems(["Phone hotspot", "ESP32 board (two-board rig)"])
-        self.transmitter.setCurrentText(last.get("transmitter", "ESP32 board (two-board rig)"))
-        self.rx_side = QComboBox()
-        self.rx_side.addItems(["right", "left"])
-        self.rx_side.setCurrentText(last.get("rx_side", "right"))
-        self.notes = QLineEdit(last.get("notes", ""))
-        self.notes.setPlaceholderText("anything unusual: someone else home, TV on, rig moved, ...")
-        self.reps = QSpinBox()
-        self.reps.setRange(1, 30)
-        self.reps.setValue(last.get("reps", 8))
+        self.location.setPlaceholderText("e.g. apartment desk, EECS lab")
         self.hand = QComboBox()
         self.hand.addItems(["right", "left"])
         self.hand.setCurrentText(last.get("hand", "right"))
         self.posture = QComboBox()
-        self.posture.addItems(["sitting", "standing", "leaning back", "leaning in"])
+        self.posture.addItems(["sitting", "standing"])
         self.posture.setCurrentText(last.get("posture", "sitting"))
-        self.variation = QLineEdit("")
-        self.variation.setPlaceholderText("what's different this session? e.g. rig moved left, sleeves, evening")
+        self.reps = QSpinBox()
+        self.reps.setRange(1, 30)
+        self.reps.setValue(last.get("reps", 8))
+        self.reps.setSuffix(" per gesture")
         self.selfpaced_s = QSpinBox()
         self.selfpaced_s.setRange(0, 600)
         self.selfpaced_s.setSingleStep(30)
         self.selfpaced_s.setSuffix(" s  (0 = skip)")
         self.selfpaced_s.setValue(last.get("selfpaced_s", 90))
-        self.reps.setSuffix(" per gesture")
-        self.other_s = QSpinBox()
-        self.other_s.setRange(0, 600)
-        self.other_s.setSingleStep(15)
-        self.other_s.setSuffix(" s  (0 = skip)")
-        self.other_s.setValue(last.get("other_s", 45))
+        self.notes = QLineEdit("")
+        self.notes.setPlaceholderText("anything different this time: rig moved, someone else in the room, ...")
+        f.addRow("Mode", self.mode)
         f.addRow("Your name", self.name)
         f.addRow("Location", self.location)
-        f.addRow("Transmitter", self.transmitter)
-        f.addRow("Receiver board is on your", self.rx_side)
         f.addRow("Gesturing hand", self.hand)
         f.addRow("Posture", self.posture)
-        f.addRow("This session's variation", self.variation)
-        f.addRow("Notes", self.notes)
-        f.addRow("Gesture reps", self.reps)
-        f.addRow("Free-movement time", self.other_s)
+        f.addRow("Reps", self.reps)
         f.addRow("Real-use block", self.selfpaced_s)
+        f.addRow("Notes", self.notes)
+        self.mode.currentIndexChanged.connect(self._mode_changed)
+        self._mode_changed()
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.button(QDialogButtonBox.StandardButton.Ok).setDefault(True)
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
         f.addRow(bb)
+
+    def _mode_changed(self):
+        guided = self.mode.currentIndex() == 1       # reps and the real-use block only apply to guided
+        self.reps.setEnabled(guided)
+        self.selfpaced_s.setEnabled(guided)
 
     def _ok(self):
         if not self.name.text().strip() or not self.location.text().strip():
@@ -286,11 +297,11 @@ class SetupDialog(QDialog):
         self.accept()
 
     def values(self):
-        return dict(person=self.name.text().strip(), location=self.location.text().strip(),
-                    transmitter=self.transmitter.currentText(), rx_side=self.rx_side.currentText(),
-                    notes=self.notes.text().strip(), reps=self.reps.value(), other_s=self.other_s.value(),
+        return dict(mode="endless" if self.mode.currentIndex() == 0 else "guided",
+                    person=self.name.text().strip(), location=self.location.text().strip(),
                     hand=self.hand.currentText(), posture=self.posture.currentText(),
-                    variation=self.variation.text().strip(), selfpaced_s=self.selfpaced_s.value())
+                    reps=self.reps.value(), selfpaced_s=self.selfpaced_s.value(),
+                    notes=self.notes.text().strip())
 
 
 def slug(s):
@@ -312,12 +323,11 @@ def wait_group(title, sub, view="rig", label="idle", color="idle", kind="wait", 
 def describe(step):
     """Fixed-format one-line description of a gesture step."""
     name = GESTURES[step["g"]][0]
-    parts = [name, f"{step['pace'][0]} {step['pace'][1]:g} s"]
+    parts = [name, step["pace"][2] or step["pace"][0]]
     if step["g"] in ("swipe", "swipe_back"):
         parts.append("left → right" if step["dir"] > 0 else "right → left")
-    if step["pace"][2]:
-        parts.append(step["pace"][2])
-    parts.append(f"rep {step['rep'][0]} of {step['rep'][1]}" if step.get("rep") else "redo")
+    if not step.get("rep"):
+        parts.append("redo")
     return "   ·   ".join(parts)
 
 
@@ -333,10 +343,9 @@ def build_plan(cfg, first):
     if first:
         groups.append(wait_group(
             "Welcome",
-            "Sit like the picture: the line runs left to right in front of you.\n"
-            "GREEN = move exactly like the white hand.  GRAY = rest with your forearm down, out of the gap.\n"
-            "Gestures come in random order - the gray screen shows the next one.\n"
-            "Mistake? Press R.   Press SPACE to start.", view="rig", kind="intro"))
+            "Sit like the picture, one board on each side of you.\n"
+            "GREEN: follow the white hand.   GRAY: rest, forearm down and out of the gap.\n"
+            "Mistake? Press R.     Press SPACE to start.", view="rig", kind="intro"))
         for g in GESTURE_KEYS:      # one slow demo per gesture, first session only
             name, how, action = GESTURES[g]
             groups.append(wait_group(f"Gesture: {name}", f"{how}  ({action})\nWatch the hand, then press SPACE.",
@@ -405,6 +414,30 @@ def background_plan(cfg, first):
     groups.append(dict(kind="done", steps=[dict(label="idle", color="rest", dur=0.5, title="Saving chunk...",
                                                 sub="", view="rig")]))
     return groups
+
+
+def endless_plan(cfg, first):
+    """--endless: gestures at your own pace for as long as you like, each labeled with a key
+    right after. Saved in chunks of cfg["endless_min"] minutes; counts carry across chunks."""
+    minutes = cfg["endless_min"]
+    groups = []
+    if first:
+        groups.append(wait_group(
+            "Endless mode",
+            "Do the gestures whenever you like, in any order, at your natural speed. Right after each one\n"
+            "press  1 = swipe   2 = swipe + back   3 = palm.   0 = that movement was NOT a gesture.\n"
+            "BACKSPACE undoes the last label. Rest your forearm out of the gap between gestures.\n"
+            f"Saved every {minutes} min. ESC stops.   Press SPACE to start.", view="rig", kind="intro"))
+    groups.append(dict(kind="endless", steps=[dict(
+        label="selfpaced", color="go", dur=minutes * 60, title="ENDLESS", sub="", view="rig",
+        selfpaced=True, endless=True)]))
+    groups.append(dict(kind="done", steps=[dict(label="idle", color="rest", dur=0.5, title="Saving chunk...",
+                                                sub="", view="rig")]))
+    return groups
+
+
+ENDLESS_KEYS = {"1": "swipe", "2": "swipe_back", "3": "palm", "0": "other"}
+ENDLESS_LOOKBACK_S = 6.0      # a label belongs to the latest movement that ended in the last 6 s
 
 
 def still_group():
@@ -633,6 +666,10 @@ class Recorder(QWidget):
         self.session_no = 0
         self.rate, self._last_count, self._last_rate_t = 0.0, 0, time.time()
         self._dead_s = 0
+        if cfg.get("endless_min"):
+            import gesture_live
+            src.det = gesture_live.Detector(None)
+            self.endless = dict(t0=None, counts=collections.Counter(), log=[], last_press=0.0, msg="")
 
         self.setWindowTitle("CSI recording")
         lay = QVBoxLayout(self)
@@ -650,16 +687,20 @@ class Recorder(QWidget):
         # Fixed slots, top to bottom. Only their text changes.
         self.top = label(14, height=30, align=Qt.AlignmentFlag.AlignLeft)
         self.diagram = Diagram()
-        self.diagram.tx_label = "phone" if cfg["transmitter"].startswith("Phone") else "transmitter"
-        self.diagram.rx_left = cfg.get("rx_side", "right") == "left"
+        self.diagram.rx_left = cfg.get("rx_side", "left") == "left"
         self.state = label(40, bold=True, height=66)
         self.detail = QLabel()
         self.detail.setFont(QFont("Consolas", 20, QFont.Weight.Bold))
         self.detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.detail.setFixedHeight(40)
-        self.sub = label(17, height=96)
+        self.sub = label(16, height=110)
         self.sub.setWordWrap(True)
-        self.fb = label(20, bold=True, height=36)
+        self.fb = label(18, bold=True, height=56)
+        self.fb.setWordWrap(True)
+        self.alert = label(15, bold=True)        # rig problems: wrong firmware, low packet rate, USB lost
+        self.alert.setWordWrap(True)
+        self.alert.setStyleSheet("background: #c0392b; color: white; padding: 8px; border-radius: 6px;")
+        self.alert.setVisible(False)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setFixedHeight(14)
@@ -681,6 +722,7 @@ class Recorder(QWidget):
         lay.addWidget(self.detail)
         lay.addWidget(self.sub)
         lay.addWidget(self.fb)
+        lay.addWidget(self.alert)
         lay.addWidget(self.bar)
         lay.addLayout(bottom)
 
@@ -698,8 +740,28 @@ class Recorder(QWidget):
                 except Exception:
                     pass
 
+    def rig_problem(self):
+        """What's wrong with the rig right now (None if it's fine). Checked continuously."""
+        if not self.src.connected:
+            return "USB disconnected - reconnecting... (check the cable to the receiver board)"
+        if self.src.count < 50:
+            return None if time.time() - self._t_start < 3 else "No data from the receiver board - is it plugged in and flashed?"
+        bw = self.src.info.get("bandwidth_mhz")
+        if self.src.mode != RIG_MODE or (bw and bw != "40"):
+            what = f"{bw} MHz" if bw and bw != "40" else self.src.mode
+            return (f"WRONG FIRMWARE: the boards are sending {what}, not 40 MHz. Flash BOTH boards with the "
+                    "current firmware (PlatformIO env tx on the transmitter, rx on the receiver), then restart.")
+        hz = self.src.info.get("tx_rate_hz")
+        if hz and hz != str(RIG_RATE):
+            return f"WRONG FIRMWARE: {hz} packets/s instead of {RIG_RATE}. Flash both boards with the current firmware."
+        if self.rate < MIN_RATE and time.time() - self._t_start > 4:
+            return (f"LOW PACKET RATE: {self.rate:.0f}/s (should be ~{RIG_RATE}). Is the transmitter powered and "
+                    "flashed? Move the boards away from other Wi-Fi gear, or try another room.")
+        return None
+
     def start_session(self):
         self.session_no += 1
+        self._t_start = getattr(self, "_t_start", time.time())
         self.request_info()
         self.outdir = os.path.join(ROOT, "demo" if self.src.fake else slug(self.cfg["person"]),
                                    time.strftime("%Y%m%d_%H%M%S_") + slug(self.cfg["location"]))
@@ -707,6 +769,8 @@ class Recorder(QWidget):
         json.dump(dict(self.cfg, demo=self.src.fake,
                        start_time=time.strftime("%Y-%m-%d %H:%M:%S"),
                        gesture_set="background" if self.cfg.get("background_min") else GESTURE_SET,
+                       mode="endless" if self.cfg.get("endless_min") else
+                       "background" if self.cfg.get("background_min") else "prompted",
                        gestures={k: dict(name=v[0], how=v[1], action=v[2]) for k, v in GESTURES.items()},
                        paces={k: [dict(name=p[0], go_s=p[1], tip=p[2]) for p in v] for k, v in PACES.items()},
                        timing=dict(ready_s=READY_S, rest_s=REST_S, baseline_s=BASELINE_S),
@@ -716,13 +780,15 @@ class Recorder(QWidget):
         self.src.set_output(os.path.join(self.outdir, "csi.csv"))
         if self.src2:   # trx rig: the other board's view of the same link
             self.src2.set_output(os.path.join(self.outdir, "csi_b.csv"))
-        plan = background_plan if self.cfg.get("background_min") else build_plan
+        plan = (background_plan if self.cfg.get("background_min") else
+                endless_plan if self.cfg.get("endless_min") else build_plan)
         self.groups = plan(self.cfg, first=self.session_no == 1)
         self.n_gesture = sum(g["kind"] == "gesture" for g in self.groups)
         self.gi, self.si = 0, 0
         self.paused = False
         self.trial_id = -1
         self.trials = []
+        self.low_trials = 0
         self.cur = None
         self.feedback = ""
         self._saved = False
@@ -756,6 +822,9 @@ class Recorder(QWidget):
         json.dump(meta, open(meta_path, "w"), indent=2)
         print(f"Session {self.session_no}: saved {packets} packets to {self.outdir}")
         print("  OK trials:", dict(counts))
+        bad = [t for t in self.trials if t["status"] == "ok" and t.get("warning")]
+        if bad:
+            print(f"  WARNING: {len(bad)} trials kept despite a warning (low motion / packet rate) - check them")
         # drop long idle stretches and gzip (a 40 MHz / 200 Hz session is ~10x the 20 MHz size);
         # a non-daemon thread so quitting waits for it to finish
         threading.Thread(target=self._compact, args=(self.outdir,)).start()
@@ -808,8 +877,8 @@ class Recorder(QWidget):
         self.save_trials()
         if self.group["kind"] == "done":
             self.end_session()
-            if self.cfg.get("background_min") and not getattr(self, "_quitting", False):
-                QTimer.singleShot(200, self.start_session)     # next background chunk
+            if (self.cfg.get("background_min") or self.cfg.get("endless_min")) and not getattr(self, "_quitting", False):
+                QTimer.singleShot(200, self.start_session)     # next background / endless chunk
 
     def next_step(self):
         s = self.step
@@ -860,14 +929,19 @@ class Recorder(QWidget):
             return
         ratio = np.percentile(during, 90) / (np.median(before) + 1e-6)
         c["motion_ratio"] = round(float(ratio), 2)
-        moving = ratio > 1.5
-        if c["label"] == "none":
-            self.feedback = ("✓ Nice and still" if not moving
-                             else f"⚠ Movement detected ({ratio:.1f}×) - press R to redo")
+        problems = []
+        if c["pkt_rate"] < MIN_RATE:
+            problems.append(f"only {c['pkt_rate']} packets/s")
+        if c["label"] in ("swipe", "swipe_back") and ratio < MIN_SWIPE_MOTION:
+            problems.append("barely any motion - did your hand go through the gap between the boards?")
+        c["warning"] = "; ".join(problems)
+        if problems:
+            self.low_trials += 1
+            self.feedback = "⚠ " + "; ".join(problems) + "  -  press R to redo"
         else:
-            self.feedback = (f"✓ Motion captured ({ratio:.1f}×)" if moving
-                             else f"⚠ Little motion detected ({ratio:.1f}×) - press R to redo")
+            self.feedback = "✓"
         self.fb.setText(self.feedback_text())
+        self.fb.setStyleSheet("color: #ffd166;" if problems else "")
 
     # -- keys
     def keyPressEvent(self, e):
@@ -877,8 +951,8 @@ class Recorder(QWidget):
         elif k == Qt.Key.Key_Space and self.step.get("wait") and not self.paused:
             if self.group["kind"] == "done":
                 self.start_session()
-            elif self.group["kind"] == "intro" and self.rate < 30 and not self.src.fake:
-                self.fb.setText("⚠ Not receiving data - check the hotspot and USB before starting")
+            elif self.group["kind"] == "intro" and self.rig_problem():
+                self.fb.setText("Fix the problem in red first")
             else:
                 self.next_step()
         elif k == Qt.Key.Key_P:
@@ -891,6 +965,8 @@ class Recorder(QWidget):
                     f.write("host_time,gesture\n")
                 f.write(f"{time.time():.3f},mark\n")
             self.fb.setText(f"✓ marked at {time.strftime('%H:%M:%S')}")
+        elif self.step.get("endless") and not self.paused and (e.text() in ENDLESS_KEYS or k == Qt.Key.Key_Backspace):
+            self.endless_key("undo" if k == Qt.Key.Key_Backspace else ENDLESS_KEYS[e.text()])
         elif self.step.get("selfpaced") and not self.paused and e.text() in ("1", "2", "3"):
             g = {"1": "swipe", "2": "swipe_back", "3": "palm"}[e.text()]
             with open(os.path.join(self.outdir, "events.csv"), "a", newline="") as f:
@@ -899,6 +975,54 @@ class Recorder(QWidget):
                 f.write(f"{time.time():.3f},{g}\n")
             self.n_events = getattr(self, "n_events", 0) + 1
             self.fb.setText(f"✓ logged {GESTURES[g][0]}  ({self.n_events} so far)")
+
+    # -- endless mode
+    def endless_key(self, g):
+        """Label the latest movement (or undo the last label). The label goes to events.csv either
+        way; on screen it only counts if the segmenter saw a movement for it."""
+        E, now = self.endless, time.time()
+        with open(os.path.join(self.outdir, "events.csv"), "a", newline="") as f:
+            if f.tell() == 0:
+                f.write("host_time,gesture\n")
+            f.write(f"{now:.3f},{g}\n")
+        if g == "undo":
+            if E["log"]:
+                last = E["log"].pop()
+                if last[1]:
+                    E["counts"][last[0]] -= 1
+                E["msg"] = f"↺ removed the last label ({NAME_OF.get(last[0], last[0])})"
+            else:
+                E["msg"] = "nothing to undo"
+            return
+        cands = [m for m in list(self.src.moves) if m[1] > E["last_press"] and now - ENDLESS_LOOKBACK_S <= m[1] <= now + 0.3]
+        E["last_press"] = now
+        used = bool(cands)
+        if used:
+            E["counts"][g] += 1
+        E["log"].append((g, used))
+        name = NAME_OF[g]
+        if not cands:
+            E["msg"] = f"⚠ {name}: no movement seen in the last {ENDLESS_LOOKBACK_S:g} s - not counted (do it again)"
+        elif len(cands) > 1:
+            E["msg"] = f"✓ {name} ({cands[-1][1] - cands[-1][0]:.1f} s)  -  {len(cands)} movements since the last label, used the latest"
+        else:
+            E["msg"] = f"✓ {name}  ({cands[-1][1] - cands[-1][0]:.1f} s movement, {now - cands[-1][1]:.1f} s ago)"
+
+    def render_endless(self):
+        E, now = self.endless, time.time()
+        if E["t0"] is None:
+            E["t0"] = now
+        el = int(now - E["t0"])
+        c = E["counts"]
+        n = sum(c[g] for g in ("swipe", "swipe_back", "palm"))
+        self.state.setText(f"SWIPE {c['swipe']}     SWIPE+BACK {c['swipe_back']}     PALM {c['palm']}")
+        low = min(("swipe", "swipe_back", "palm"), key=lambda g: c[g])
+        self.detail.setText(f"{el // 3600:d}:{el % 3600 // 60:02d}:{el % 60:02d}    {n} gestures"
+                            f"    {60 * n / max(el, 1):.1f} / min    not-gesture {c['other']}")
+        self.sub.setText("1 swipe   2 swipe + back   3 palm   0 not a gesture   BACKSPACE undo   ESC stop\n"
+                         + (f"fewest so far: {NAME_OF[low]}" if n >= 3 else "do them in any order, at your natural speed"))
+        self.fb.setText(E["msg"])
+        self.bar.setVisible(False)
 
     def toggle_pause(self):
         if self.group["kind"] in ("done", "intro"):
@@ -942,12 +1066,11 @@ class Recorder(QWidget):
         if now - self._last_rate_t >= 1:
             self.rate = (self.src.count - self._last_count) / (now - self._last_rate_t)
             self._last_count, self._last_rate_t = self.src.count, now
-            # Data stopped (USB dropped / hotspot gone) mid-session: pause so no trial is wasted.
-            self._dead_s = self._dead_s + 1 if self.rate < 5 and not self.src.fake else 0
+            # Data stopped or isn't the rig's 40 MHz format mid-session: pause so no trial is wasted.
+            self._dead_s = self._dead_s + 1 if (self.rate < 5 or self.src.mode not in (RIG_MODE, "waiting for data")) else 0
             if self._dead_s >= 2 and not self.paused and self.group["kind"] not in ("intro", "done"):
                 self.toggle_pause()
-                self.sub.setText("No data from the board - paused. Check the USB cable / hotspot, "
-                                 "then press P to resume")
+                self.sub.setText("Paused: no usable data from the boards (see the red message). Fix it, then press P")
         s = self.step
         if not self.paused and not s.get("wait"):
             el = now - self.step_t0
@@ -965,6 +1088,8 @@ class Recorder(QWidget):
                 return
             self.next_step()
             return
+        if self.step.get("endless") and not self.paused:
+            self.render_endless()
         self.diagram.update()
         self.render_status()
 
@@ -1009,22 +1134,22 @@ class Recorder(QWidget):
             self.detail.setText("")
             self.sub.setText(s.get("sub", ""))
 
+        if self.cfg.get("endless_min"):
+            self.top.setText(f"{self.cfg['person']}  ·  {self.cfg['location']}  ·  endless  ·  chunk {self.session_no}")
+            return
         done = sum(t["status"] == "ok" for t in self.trials)
-        n_blocks = sum(1 for g in self.groups if g["kind"] == "gesture_intro")
-        block = sum(1 for g in self.groups[:self.gi + 1] if g["kind"] == "gesture_intro")
-        self.top.setText(f"{self.cfg['person']}  ·  {self.cfg['location']}  ·  session {self.session_no}  ·  "
-                         f"gesture {block} of {n_blocks}  ·  {done} of {self.n_gesture} trials done")
+        self.top.setText(f"{done} of {self.n_gesture} gestures done    ·    {self.cfg['person']}, {self.cfg['location']}"
+                         + (f"    ·    session {self.session_no}" if self.session_no > 1 else ""))
 
     def render_status(self):
-        ok = self.rate >= 50 and self.src.connected
+        problem = self.rig_problem()
         m = self.src.motion[-1][1] if self.src.motion else 0
         self.meter.setValue(int(min(100, m / 0.3 * 100)))
-        warn = ("" if ok else "   ⚠ USB DISCONNECTED - reconnecting..." if not self.src.connected
-                else "   ⚠ LOW DATA RATE - check hotspot / USB")
-        self.status.setText(f"{'●' if ok else '○'} {self.rate:3.0f} pkt/s   RSSI {self.src.rssi} dBm   "
-                            f"{self.src.mode}{warn}"
-                            f"      [SPACE] continue  [R] redo  [P] pause  [ESC] save & quit")
-        self.status.setStyleSheet("color: white;" if ok else "color: #ffd166; font-weight: bold;")
+        self.alert.setText("⚠ " + problem if problem else "")
+        self.alert.setVisible(bool(problem))
+        rig = "✗ wrong firmware" if problem and problem.startswith("WRONG") else             "40 MHz ✓" if self.src.mode == RIG_MODE else self.src.mode
+        self.status.setText(f"{'●' if not problem else '○'} {self.rate:3.0f} packets/s   {rig}   RSSI {self.src.rssi} dBm"
+                            "        R redo   P pause   ESC save & quit")
 
     # -- saving
     def save_trials(self, force=False):
@@ -1032,7 +1157,7 @@ class Recorder(QWidget):
             return
         with open(os.path.join(self.outdir, "trials.csv"), "w", newline="") as f:
             w = csv.DictWriter(f, ["trial", "label", "pace", "go_s", "direction", "status", "start", "go_start",
-                                   "go_end", "end", "motion_ratio", "rest_ratio", "pkt_rate"],
+                                   "go_end", "end", "motion_ratio", "rest_ratio", "pkt_rate", "warning"],
                                extrasaction="ignore")
             w.writeheader()
             w.writerows(self.trials)
@@ -1063,7 +1188,9 @@ def main():
     ap.add_argument("--background", type=int, nargs="?", const=30, metavar="MIN",
                     help="no gestures: record everyday life near the rig (false-trigger data), "
                          "saved in MIN-minute chunks (default 30) until ESC")
-    ap.add_argument("--port2", help="second board's port (trx firmware): also saves its CSI to csi_b.csv")
+    ap.add_argument("--endless", type=int, nargs="?", const=10, metavar="MIN",
+                    help="do gestures at your own pace for as long as you like and label each one with "
+                         "1/2/3 (0 = not a gesture); saved in MIN-minute chunks (default 10) until ESC")
     ap.add_argument("--reps", type=int, help="override reps per gesture (e.g. 2 for a quick check)")
     ap.add_argument("--other-s", type=int, help="override the free-movement block length (s)")
     ap.add_argument("--autopilot", action="store_true", help=argparse.SUPPRESS)
@@ -1078,9 +1205,8 @@ def main():
         last = {}
 
     if args.autopilot:
-        cfg = dict(person="demo", location="test", transmitter="Phone hotspot", distance_cm=34, notes="",
-                   reps=2, other_s=4, selfpaced_s=4)
-    elif args.quick and last.get("person") and "other_s" in last:
+        cfg = dict(person="demo", location="test", notes="", reps=2, selfpaced_s=4)
+    elif args.quick and last.get("person"):
         cfg = dict(last)
     else:
         dlg = SetupDialog(last)
@@ -1094,9 +1220,13 @@ def main():
         cfg["other_s"] = args.other_s
     if args.background:
         cfg["background_min"] = args.background
+    if args.endless:
+        cfg["endless_min"] = args.endless
+    elif cfg.get("mode") == "endless" and not args.background:
+        cfg["endless_min"] = 10          # chosen in the setup form; saved in 10-minute chunks
     if args.demo:
         cfg["reps"] = min(cfg["reps"], 2)
-        cfg["other_s"] = min(cfg["other_s"], 10)
+        cfg["other_s"] = min(cfg.get("other_s", 0), 10)
         cfg["selfpaced_s"] = min(cfg.get("selfpaced_s", 90), 20)
 
     port = args.port or (None if args.demo else find_port())
@@ -1111,27 +1241,17 @@ def main():
                                                 "serial monitor and try again.")
         return
     cfg["port"] = port
-    cfg.setdefault("selfpaced_s", 90)      # setups saved before music-v3
-    if cfg.get("transmitter", "").startswith("ESP32"):    # the printed rig fixes the geometry
-        cfg.update(distance_cm=RIG["spacing_mm"] / 10, rig=RIG)
-    else:
-        cfg.pop("rig", None)
+    cfg.setdefault("selfpaced_s", 90)
+    cfg.setdefault("other_s", 0)           # free-movement block: off (the near-miss block covers it)
+    # the printed two-board rig is the only setup
+    cfg.update(transmitter="ESP32 board (two-board rig)", rx_side="left", distance_cm=RIG["spacing_mm"] / 10, rig=RIG)
 
     os.makedirs(ROOT, exist_ok=True)
     if not args.autopilot and not args.demo:
-        json.dump({k: saved_cfg.get(k) for k in ("person", "location", "transmitter", "rx_side", "distance_cm", "notes", "reps", "hand", "posture",
-                                       "selfpaced_s",
-                                       "other_s")}, open(last_path, "w"))
+        json.dump({k: saved_cfg.get(k) for k in ("mode", "person", "location", "reps", "hand", "posture", "selfpaced_s")},
+                  open(last_path, "w"))
 
-    src2 = None
-    if args.port2:
-        try:
-            src2 = Source(args.port2, args.baud, fake=False, follow=src)
-        except serial.SerialException as e:
-            QMessageBox.critical(None, "Port busy", f"Can't open {args.port2}: {e}")
-            return
-        cfg["port2"] = args.port2
-    win = Recorder(src, cfg, autopilot=args.autopilot, src2=src2)
+    win = Recorder(src, cfg, autopilot=args.autopilot)
     if args.screenshots:
         os.makedirs(args.screenshots, exist_ok=True)
         win.resize(1280, 760)

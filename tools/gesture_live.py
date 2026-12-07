@@ -359,14 +359,45 @@ def calibration_offset(segs, mode, rng=None):
     return np.mean([feat(d, mode) for d in pick], 0), pick
 
 
-def training_set(paths, mode="segment"):
+SELFPACED_Y = {"swipe": "swipe", "swipe_back": "swipe_back", "palm": "palm_in", "other": "other"}
+
+
+def selfpaced_labeled(path, segs):
+    """Self-paced / endless gestures labeled by key presses (events.csv): each press labels the
+    latest movement that ended after the previous press and within 6 s before it (the rule the
+    recorder shows on screen). "undo" drops the previous label; unmatched presses are skipped.
+    Measured on 127 presses: 82% matched exactly one movement, 13% two (latest used), 5% none."""
+    ev = os.path.join(path, "events.csv")
+    if not os.path.exists(ev):
+        return []
+    sp = [d for d in segs if d["rec_label"] == "selfpaced"]
+    out, prev = [], -np.inf
+    for r in csv.DictReader(open(ev)):
+        g, t = r["gesture"], float(r["host_time"])
+        if g == "undo":
+            if out:
+                out.pop()
+            continue
+        if g not in SELFPACED_Y:
+            continue
+        c = [d for d in sp if prev < d["end"] <= t + 0.3 and d["end"] >= t - 6.0]
+        prev = t
+        if c:
+            out.append(dict(max(c, key=lambda d: d["end"]), y=SELFPACED_Y[g]))
+    return out
+
+
+def training_set(paths, mode="segment", selfpaced=True):
     """mode "segment" / "onset": raw features. "...+cal": each session's features shifted by a
     calibration offset (mean of one rep per gesture), drawn CAL_DRAWS times at random so the
     model learns to tolerate how noisy a 3-gesture calibration is."""
     X, y = [], []
     rng = np.random.default_rng(0)
     for p in paths:
-        segs = [d for d in cached_segments(p) if d["y"] and d["rec_label"] != "selfpaced"]
+        allsegs = cached_segments(p)
+        segs = [d for d in allsegs if d["y"] and d["rec_label"] != "selfpaced"]
+        if selfpaced:          # adding them: 59.5% -> 78.5% on held-out self-paced gestures (selfpaced_quality.py)
+            segs += selfpaced_labeled(p, allsegs)
         if not mode.endswith("+cal"):
             X += [feat(d, mode) for d in segs]
             y += [d["y"] for d in segs]

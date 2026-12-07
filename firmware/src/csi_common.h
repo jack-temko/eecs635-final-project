@@ -21,10 +21,6 @@ void csi_capture_start(wifi_csi_cb_t cb);
 // Init Wi-Fi in station mode with power save off (not connected to anything yet).
 void wifi_base_init(void);
 
-// Periodically print dropped-line counts. Never returns.
-void csi_monitor_loop(void);
-
 // Role entry points (src/role_*.c).
-void role_rx_hotspot(void);
 void role_rx_espnow(void);
 void role_tx_espnow(void);

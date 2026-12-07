@@ -10,7 +10,7 @@ Panels (the bottom three share a time axis, seconds before now):
   2. Motion score on a FIXED scale (--motion-max), so long-term behavior is
      comparable. The dashed line is the quiet level (median of the window);
      the readout says how many times above it the last second was.
-  3. Packets per second (the analysis wants a steady ~80-100).
+  3. Packets per second (the rig should show a steady ~200).
   4. Signal strength (RSSI). Hand blocking the line shows as dips.
 
 Close the window to stop. Requires: pip install pyserial numpy matplotlib PyQt6

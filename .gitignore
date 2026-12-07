@@ -3,7 +3,7 @@
 firmware/sdkconfig.*
 !firmware/sdkconfig.defaults
 
-# Wi-Fi credentials - never commit. Copy secrets.example.h to secrets.h instead.
+# Wi-Fi credentials from the old phone-hotspot mode - never commit
 firmware/src/secrets.h
 
 # Editor / Python
