@@ -1,0 +1,130 @@
+{
+  "person": "samantha",
+  "location": "lobby",
+  "transmitter": "ESP32 board (two-board rig)",
+  "rx_side": "right",
+  "notes": "in table-alone",
+  "reps": 6,
+  "other_s": 0,
+  "port": "COM5",
+  "distance_cm": 34.0,
+  "rig": {
+    "name": "fixture v1",
+    "spacing_mm": 340,
+    "antenna_height_mm": 100
+  },
+  "demo": false,
+  "start_time": "2026-12-07 00:56:32",
+  "gesture_set": "music-v2",
+  "gestures": {
+    "swipe": {
+      "name": "SWIPE",
+      "how": "From your lap: reach to one tower, sweep between the towers at antenna height, drop back to your lap",
+      "action": "next track"
+    },
+    "swipe_back": {
+      "name": "SWIPE + BACK",
+      "how": "From your lap: sweep between the towers at antenna height and straight back, then back to your lap",
+      "action": "previous track"
+    },
+    "palm": {
+      "name": "PALM",
+      "how": "From your lap: open palm into the middle, between the towers at antenna height, hold still, back to your lap",
+      "action": "pause / resume"
+    },
+    "none": {
+      "name": "STAY STILL",
+      "how": "Hands in your lap, don't move",
+      "action": "control"
+    }
+  },
+  "paces": {
+    "swipe": [
+      {
+        "name": "fast",
+        "go_s": 2.5,
+        "tip": ""
+      },
+      {
+        "name": "normal",
+        "go_s": 3.5,
+        "tip": ""
+      },
+      {
+        "name": "slow",
+        "go_s": 4.5,
+        "tip": ""
+      }
+    ],
+    "swipe_back": [
+      {
+        "name": "fast",
+        "go_s": 3.0,
+        "tip": ""
+      },
+      {
+        "name": "normal",
+        "go_s": 4.0,
+        "tip": ""
+      },
+      {
+        "name": "slow",
+        "go_s": 5.0,
+        "tip": ""
+      }
+    ],
+    "palm": [
+      {
+        "name": "short",
+        "go_s": 2.5,
+        "tip": "hold ~1 s"
+      },
+      {
+        "name": "medium",
+        "go_s": 3.5,
+        "tip": "hold ~2 s"
+      },
+      {
+        "name": "long",
+        "go_s": 4.5,
+        "tip": "hold ~3 s"
+      }
+    ],
+    "none": [
+      {
+        "name": "short",
+        "go_s": 2.0,
+        "tip": ""
+      },
+      {
+        "name": "medium",
+        "go_s": 3.0,
+        "tip": ""
+      },
+      {
+        "name": "long",
+        "go_s": 4.0,
+        "tip": ""
+      }
+    ]
+  },
+  "timing": {
+    "ready_s": 0,
+    "rest_s": 2.0,
+    "baseline_s": 10
+  },
+  "order": "blocked by gesture, gesture and pace order shuffled per session",
+  "end_time": "2026-12-07 00:59:26",
+  "packets": 17331,
+  "csi_mode": "L-LTF 20 MHz",
+  "packet_types": {
+    "L-LTF 20 MHz": 147031
+  },
+  "ok_trials": {
+    "none": 6,
+    "swipe": 6,
+    "palm": 6,
+    "swipe_back": 6
+  },
+  "redo_or_aborted": 1
+}
