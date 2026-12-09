@@ -1,0 +1,132 @@
+{
+  "mode": "endless",
+  "person": "Aqila",
+  "location": "Study_room",
+  "hand": "right",
+  "posture": "sitting",
+  "reps": 8,
+  "selfpaced_s": 90,
+  "notes": "",
+  "cnn": "C:\\Projects\\eecs635-final-project\\models\\gesture_cnn.pt",
+  "endless_min": 10,
+  "port": "COM8",
+  "other_s": 0,
+  "transmitter": "ESP32 board (two-board rig)",
+  "rx_side": "left",
+  "distance_cm": 34.0,
+  "rig": {
+    "name": "fixture v1",
+    "spacing_mm": 340,
+    "antenna_height_mm": 100
+  },
+  "demo": false,
+  "start_time": "2026-12-09 15:53:28",
+  "gesture_set": "music-v4",
+  "gestures": {
+    "swipe": {
+      "name": "SWIPE",
+      "how": "Pivot at the elbow: rotate your forearm up into the gap, thick part of the palm facing the beam, sweep from one tower to the other, rotate up and out",
+      "action": "next track"
+    },
+    "swipe_back": {
+      "name": "SWIPE + BACK",
+      "how": "Pivot at the elbow: rotate up into the gap, palm facing the beam, sweep to the other tower and back, then rotate up and out",
+      "action": "previous track"
+    },
+    "palm": {
+      "name": "PALM",
+      "how": "Pivot at the elbow: rotate up into the middle of the gap, palm facing the beam, hold still, rotate up and out",
+      "action": "pause / resume"
+    }
+  },
+  "paces": {
+    "swipe": [
+      {
+        "name": "fast",
+        "go_s": 2.5,
+        "tip": ""
+      },
+      {
+        "name": "normal",
+        "go_s": 3.5,
+        "tip": ""
+      },
+      {
+        "name": "slow",
+        "go_s": 4.5,
+        "tip": ""
+      }
+    ],
+    "swipe_back": [
+      {
+        "name": "fast",
+        "go_s": 3.0,
+        "tip": ""
+      },
+      {
+        "name": "normal",
+        "go_s": 4.0,
+        "tip": ""
+      },
+      {
+        "name": "slow",
+        "go_s": 5.0,
+        "tip": ""
+      }
+    ],
+    "palm": [
+      {
+        "name": "short",
+        "go_s": 2.5,
+        "tip": "hold ~1 s"
+      },
+      {
+        "name": "medium",
+        "go_s": 3.5,
+        "tip": "hold ~2 s"
+      },
+      {
+        "name": "long",
+        "go_s": 4.5,
+        "tip": "hold ~3 s"
+      }
+    ]
+  },
+  "timing": {
+    "ready_s": 0,
+    "rest_s": 2.0,
+    "baseline_s": 10
+  },
+  "order": "blocked by gesture, gesture and pace order shuffled per session",
+  "firmware": {
+    "role": "rx",
+    "bandwidth_mhz": "40",
+    "channel": "11",
+    "second": "below",
+    "htltf": "1",
+    "tx_rate_hz": "200",
+    "output": "binary",
+    "blink": "1",
+    "tx": "1c:db:d4:76:9e:b4",
+    "tx_rssi": "-22",
+    "others": "1",
+    "other_rssi": "-48",
+    "other_pps": "167",
+    "other_rssi_now": "-47",
+    "relocks": "0",
+    "built": "Dec  9 2026 15:27:46"
+  },
+  "cnn_check": {
+    "labeled_so_far": 119,
+    "cnn_agreed_so_far": 78
+  },
+  "rest_rssi_dbm": -21,
+  "end_time": "2026-12-09 15:57:29",
+  "packets": 45655,
+  "csi_mode": "HT-LTF 40 MHz",
+  "packet_types": {
+    "HT-LTF 40 MHz": 167102
+  },
+  "ok_trials": {},
+  "redo_or_aborted": 0
+}
