@@ -30,6 +30,13 @@ averaged, inputs computed from the packet stream as it arrives) when that file e
 uses the gradient-boosting bundle (models/gesture_logreg.pkl) and its quick calibration.
 Each action also blinks the receiver board's LED (one short blink = swipe, two = swipe + back,
 one long = palm; firmware BLINK command, --no-blink to turn it off).
+
+Every live run is saved to data/live/<date_time>/ (gitignored; --no-save turns it off) in the
+recorder's endless-mode format, so the offline tools replay it like a recording. While it runs,
+keys 1 swipe, 2 swipe + back, 3 palm, 0 other label the gesture you just did (events.csv,
+Backspace undoes; the same rule as endless mode) and the window says whether the CNN agreed.
+detections.csv logs every classified movement with the packets lost during it; a movement that
+lost over LOSS_WARN of its packets is flagged on screen (the radio, not the model).
 """
 
 import argparse
@@ -62,6 +69,10 @@ QUIET_END, PAD, MIN_SEG, MAX_SEG, MIN_CONF = 0.9, 0.3, 0.25, 8.0, 0.6
 # (experiments/segment_fixes.py).
 RSSI_DROP_DB = 6      # a hand in the line drops RSSI 16-28 dB on the rig; also counts as "active"
 RSSI_REBASE_S = 5.0   # RSSI low this long with no motion: a new room level, not a hand (see Detector.push)
+LIVE_DIR = os.path.join(ROOT, "data", "live")     # saved live runs
+LABEL_KEYS = {"1": "swipe", "2": "swipe_back", "3": "palm", "0": "other"}    # = the recorder's endless keys
+SHOW = {"swipe": "swipe", "swipe_back": "swipe + back", "palm": "palm", "palm_in": "palm", "other": "not a gesture"}
+LOSS_WARN = 0.15      # a movement that lost this share of its packets is flagged on screen
 WIN_S, LEAD_S = 5.0, 0.2   # "onset" mode: classify a fixed 5 s window from 0.2 s before motion starts
 
 
@@ -578,7 +589,70 @@ def evaluate(eval_paths, extra_paths, kinds=MODEL_KINDS, confs=(0.4, 0.5, 0.6, 0
 CAL_PROMPTS = {"swipe": "SWIPE  (next)", "swipe_back": "SWIPE + BACK  (previous)", "palm_in": "PALM  (pause)"}
 
 
-def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0, cnn_path=None, blink=True):
+class LiveLog:
+    """A live run saved as a session folder that the offline tools read like an endless-mode
+    recording: csi.csv (every packet, label "selfpaced"; gzipped at the end), trials.csv (empty),
+    events.csv (label key presses), detections.csv (every classified movement) and meta.json."""
+    CSI_HEAD = "host_time,label,trial,seq,esp_us,rssi,rate,sig_mode,first_word_invalid,len,data,noise_floor\n"
+    TRIALS_HEAD = "trial,label,pace,go_s,direction,status,start,go_start,go_end,end,motion_ratio,rest_ratio,pkt_rate,warning\n"
+
+    def __init__(self, port, classifier):
+        self.dir = os.path.join(LIVE_DIR, time.strftime("%Y%m%d_%H%M%S"))
+        os.makedirs(self.dir)
+        self.lock = threading.Lock()
+        self.csi = open(os.path.join(self.dir, "csi.csv"), "w", newline="")
+        self.csi.write(self.CSI_HEAD)
+        with open(os.path.join(self.dir, "trials.csv"), "w", newline="") as f:
+            f.write(self.TRIALS_HEAD)
+        self.events = open(os.path.join(self.dir, "events.csv"), "w", newline="", buffering=1)
+        self.events.write("host_time,gesture\n")
+        self.dets = open(os.path.join(self.dir, "detections.csv"), "w", newline="", buffering=1)
+        self.dets.write("start,end,label,conf,accepted,p_swipe,p_swipe_back,p_palm_in,p_other,packets,lost\n")
+        self.meta = dict(mode="live", port=port, classifier=classifier,
+                         start_time=time.strftime("%Y-%m-%d %H:%M:%S"))
+        self.packets = 0
+
+    def packet(self, now, line):
+        """line: the board's "CSI,..." line, as the recorder stores it."""
+        self.csi.write(f"{now:.6f},selfpaced,,{line[4:]}\n")
+        self.packets += 1
+
+    def key(self, now, gesture):
+        with self.lock:
+            self.events.write(f"{now:.3f},{gesture}\n")
+
+    def detection(self, d):
+        p = d.get("probs", {})
+        with self.lock:
+            self.dets.write(f"{d['start']:.3f},{d['end']:.3f},{d['label']},{d['conf']:.3f},{int(bool(d['accepted']))},"
+                            + ",".join(f"{float(p.get(c, 0)):.3f}" for c in ("swipe", "swipe_back", "palm_in", "other"))
+                            + f",{d.get('pkts', '')},{d.get('lost', 0):.3f}\n")
+
+    def close(self, **meta):
+        import gzip
+        import json
+        import shutil
+        self.csi.close()
+        self.events.close()
+        self.dets.close()
+        self.meta.update(end_time=time.strftime("%Y-%m-%d %H:%M:%S"), packets=self.packets, **meta)
+        with open(os.path.join(self.dir, "meta.json"), "w") as f:
+            json.dump(self.meta, f, indent=2)
+        src = os.path.join(self.dir, "csi.csv")
+        with open(src, "rb") as fi, gzip.open(src + ".gz", "wb", compresslevel=6) as fo:
+            shutil.copyfileobj(fi, fo, 1 << 20)
+        os.remove(src)
+
+
+def movement_loss(pk, start, end):
+    """(packets, share lost) between start and end, from the board's sequence numbers."""
+    s = [q for t, q in pk if start <= t <= end]
+    if len(s) < 2:
+        return len(s), 0.0
+    return len(s), max(0.0, 1 - len(s) / (s[-1] - s[0] + 1))
+
+
+def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0, cnn_path=None, blink=True, save=True):
     import serial
     import matplotlib
     matplotlib.use("QtAgg")
@@ -646,6 +720,15 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0, cnn_pa
     types = collections.Counter()
 
     link = {}                                     # the open serial port (the reader thread owns it)
+    log = LiveLog(port, cnn_path or model_path) if save else None
+    if log:
+        print(f"saving this run to {log.dir}", flush=True)
+    info = {}                                     # the board's INFO reply (firmware settings)
+    ask = dict(t=0.0, n=0)                        # INFO requests sent (a reply can get lost)
+    pk = collections.deque(maxlen=4000)           # (host time, board sequence number) of recent packets
+    stats.update(seq=None, lost=0)
+    moves, mv_lock = [], threading.Lock()         # every classified movement, for the label keys
+    labels = dict(pending=[], done=[], prev=-np.inf, msg=("", 0.0), n=0, right=0)
 
     def press(label):
         if blink and label in BLINK and link.get("ser"):
@@ -663,22 +746,42 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0, cnn_pa
             reader = csi_stream.LineReader()     # binary frames or text lines
             while not stop.is_set():
                 for ln in reader.feed(ser.read(ser.in_waiting or 1)):
-                    parts = ln.strip().split(",")
+                    ln = ln.strip()
+                    if ln.startswith("INFO,"):         # reply to INFO (sent below): firmware settings
+                        info.update(kv.split("=", 1) for kv in ln[5:].split(",") if "=" in kv)
+                        continue
+                    parts = ln.split(",")
                     if len(parts) not in (9, 10) or parts[0] != "CSI":
                         continue
                     raw = csi_format.decode_hex(parts[8])
                     if raw is None:
                         continue
+                    now = time.time()                  # laptop clock, as in the recordings
+                    if log:
+                        log.packet(now, ln)
+                    if (not info or info.get("tx") == "none") and ask["n"] < 8 and now - ask["t"] > 2:
+                        # the board is up (tx=none: still choosing its transmitter): ask its settings
+                        ser.write(b"INFO\n")
+                        ask.update(t=now, n=ask["n"] + 1)
                     types[len(raw)] += 1
                     if len(raw) != types.most_common(1)[0][0]:
                         continue
                     stats["count"] += 1
                     stats["rssi"] = parts[3]
-                    now = time.time()                  # laptop clock, as in the recordings
                     stats["burst"] += now - stats["host"] < 5e-4
                     stats["host"] = now
+                    try:
+                        seq = int(parts[1])
+                        if stats["seq"] is not None and 0 < seq - stats["seq"] - 1 < 2000:
+                            stats["lost"] += seq - stats["seq"] - 1
+                        stats["seq"] = seq
+                        pk.append((now, seq))
+                    except ValueError:
+                        pass
                     with lock:
                         d = det.push(now, csi_format.amplitudes(raw), float(parts[3]))
+                    if d:
+                        d["pkts"], d["lost"] = movement_loss(pk, d["start"], d["end"])
                     if d and cal["plan"] and cal["idx"] < len(cal["plan"]):
                         if d["end"] - d["start"] >= 0.5:       # ignore tiny fidgets
                             g = cal["plan"][cal["idx"]]
@@ -700,9 +803,14 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0, cnn_pa
             if d["accepted"]:
                 press(d["label"])
             what = ACTIONS[d["label"]] if d["accepted"] else f"(ignored: {d['label']})"
+            radio = f"  RADIO: {d['lost']:.0%} of its packets lost" if d.get("lost", 0) >= LOSS_WARN else ""
             print(f"{time.strftime('%H:%M:%S')}  {what}  {d['conf']:.0%}  "
-                  f"{d['end'] - d['start']:.1f} s  { {k: float(v) for k, v in d['probs'].items()} }",
+                  f"{d['end'] - d['start']:.1f} s  { {k: float(v) for k, v in d['probs'].items()} }{radio}",
                   flush=True)
+            with mv_lock:
+                moves.append(d)
+            if log:
+                log.detection(d)
         except Exception as e:      # never let a side effect stop the reader
             print("warning:", e)
 
@@ -721,7 +829,32 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0, cnn_pa
         from concurrent.futures import ThreadPoolExecutor
         det.defer_cnn = True
         cnn_pool = ThreadPoolExecutor(1)
-    threading.Thread(target=reader, daemon=True).start()
+    reader_thread = threading.Thread(target=reader, daemon=True)
+    reader_thread.start()
+
+    def resolve_labels(now):
+        """Match each label key press to a movement once the detector has had time to close it
+        (the movement must end by press + 0.3 s; it's reported QUIET_END s later plus the CNN)."""
+        while labels["pending"] and now >= labels["pending"][0][0] + QUIET_END + 1.0:
+            t, g = labels["pending"].pop(0)
+            if g == "undo":
+                if labels["done"]:
+                    g0, ok = labels["done"].pop()
+                    labels.update(n=labels["n"] - 1, right=labels["right"] - ok, msg=(f"undid the {SHOW[g0]} label", now))
+                continue
+            with mv_lock:
+                c = [d for d in moves if labels["prev"] < d["end"] <= t + 0.3 and d["end"] >= t - 6.0]
+            labels["prev"] = t
+            if not c:
+                msg = f"{SHOW[g]}: no movement in the 6 s before the key - not counted"
+            else:
+                d = max(c, key=lambda d: d["end"])
+                ok = d["label"] == SELFPACED_Y[g]
+                labels["done"].append((g, ok))
+                labels.update(n=labels["n"] + 1, right=labels["right"] + ok)
+                msg = f"you: {SHOW[g]}  -  CNN: {SHOW[d['label']]} {d['conf']:.0%}  ({'right' if ok else 'WRONG'})"
+            labels["msg"] = (msg, now)
+            print(f"{time.strftime('%H:%M:%S')}  label  {msg}", flush=True)
 
     fig = plt.figure(figsize=(10, 7))
     fig.canvas.manager.set_window_title("CSI gesture detector")
@@ -752,6 +885,7 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0, cnn_pa
     ax.set_ylabel("motion score")
     ax.grid(alpha=0.25)
     status = ax.set_title("")
+    log_txt = fig.text(0.01, 0.99, "", fontsize=9, color="#555", va="top")
     last = dict(t=time.time(), c=0, rate=0)
     spans = []
 
@@ -774,11 +908,32 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0, cnn_pa
                 with lock:
                     fl, th, rb = det.floor, det.thr, det.rssi_base
                     st = det.state
-                print(f"{time.strftime('%H:%M:%S')}  {last['rate']:.0f} packets/s, {stats['burst'] / stats['count']:.0%} "
+                got, lost = stats["count"] - last.get("diag_c", 0), stats["lost"] - last.get("diag_l", 0)
+                last.update(diag_c=stats["count"], diag_l=stats["lost"])
+                print(f"{time.strftime('%H:%M:%S')}  {last['rate']:.0f} packets/s ({lost / max(got + lost, 1):.0%} lost), "
+                      f"{stats['burst'] / stats['count']:.0%} "
                       f"in bursts; detector {st}, motion floor {fl or 0:.3f}, threshold {th or 0:.3f}; "
                       f"RSSI {stats['rssi']} dBm (room {rb or 0:.0f}, counts as movement under {(rb or 0) - RSSI_DROP_DB:.0f})",
                       flush=True)
+                if float(info.get("other_pps", 0) or 0) > 0:
+                    print(f"{time.strftime('%H:%M:%S')}  another rig is transmitting on this channel: "
+                          f"{float(info['other_pps']):.0f} packets/s at {info.get('other_rssi_now')} dBm (ignored, but it "
+                          "shares the airtime)", flush=True)
+                if link.get("ser"):
+                    try:
+                        link["ser"].write(b"INFO\n")      # refresh the lock / other-rig numbers
+                    except Exception:
+                        pass
                 last["diag_t"] = now
+            tx = info.get("tx")
+            if tx and tx != "none" and (tx, info.get("relocks")) != last.get("tx"):
+                # firmware 2026-12-09+: the receiver picks the strongest transmitter (several rigs nearby)
+                last["tx"] = (tx, info.get("relocks"))
+                others = int(info.get("others", 0) or 0)
+                print(f"{time.strftime('%H:%M:%S')}  receiver locked onto transmitter {tx} ({info.get('tx_rssi')} dBm)"
+                      + (f"; {others} other rig(s) heard at {info.get('other_rssi')} dBm (ignored)" if others else "")
+                      + (f"; chose again {info['relocks']}x (a louder transmitter showed up)"
+                         if info.get("relocks", "0") != "0" else ""), flush=True)
         with lock:
             t = np.fromiter(det.t, float)
             m = np.fromiter(det.motion, float)
@@ -803,13 +958,22 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0, cnn_pa
             hist.set_text("earlier: " + "  ·  ".join(ACTIONS[e["label"]].split("  ")[1] for e in acts[1:6]))
         if evs:
             d = evs[0]
-            small.set_text(f"last movement: {d['end'] - d['start']:.1f} s, "
-                           f"{now - d['fired']:.0f} s ago")
+            radio = d.get("lost", 0) >= LOSS_WARN
+            small.set_text(f"last movement: {d['end'] - d['start']:.1f} s, {now - d['fired']:.0f} s ago"
+                           + (f"   -   RADIO: {d['lost']:.0%} of its packets lost, don't trust this one" if radio else ""))
+            small.set_color("#c1121f" if radio else "#555")
             for k, c in enumerate(classes):
                 v = float(d["probs"].get(c, 0))
                 bars[k].set_width(v)
                 bars[k].set_color(("#1b7f5b" if d["accepted"] else "#e9c46a") if c == d["label"] else "#bbb")
                 bar_txt[k].set_text(f"{v:.0%}")
+        resolve_labels(now)
+        top = (["saving to data/live/" + os.path.basename(log.dir)] if log else []) + \
+            ["label your last gesture: 1 swipe  2 swipe + back  3 palm  0 other  (Backspace undo)"]
+        if labels["n"]:
+            top.append(f"CNN right on {labels['right']} of {labels['n']} labeled")
+        msg, mt = labels["msg"]
+        log_txt.set_text("   |   ".join(top) + (f"\n{msg}" if msg and now - mt < 6 else ""))
         gate = {"armed": "ready (quiet)", "event": "movement…"}[state]
         status.set_text(f"{last['rate']:.0f} pkt/s   RSSI {stats['rssi']} dBm   detector: {gate}"
                         + ("   CNN" if cnn is not None else "   gradient boosting")
@@ -864,11 +1028,29 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0, cnn_pa
             last.pop("msg_t", None)
         elif e.key == "s" and cal["plan"]:
             cal.update(plan=[], msg="calibration skipped - using the trained model")
+        elif e.key in LABEL_KEYS or e.key == "backspace":
+            g, t = LABEL_KEYS.get(e.key, "undo"), time.time()
+            labels["pending"].append((t, g))
+            labels["msg"] = ("undo…" if g == "undo" else f"{SHOW[g]}…", t)
+            if log:
+                log.key(t, g)
 
     fig.canvas.mpl_connect("key_press_event", on_key)
     _anim = FuncAnimation(fig, update, interval=100, cache_frame_data=False)
-    plt.show()
-    stop.set()
+    try:
+        plt.show()
+    finally:
+        stop.set()
+        reader_thread.join(timeout=3)
+        if cnn_pool is not None:
+            cnn_pool.shutdown(wait=True)
+        resolve_labels(np.inf)
+        if log:
+            n = stats["count"] + stats["lost"]
+            log.close(firmware=info, lost_share=round(stats["lost"] / max(n, 1), 4), movements=len(moves),
+                      labels=labels["n"], cnn_right=labels["right"])
+            print(f"saved {log.dir}: {log.packets} packets, {len(moves)} movements, {labels['n']} labeled"
+                  + (f" (CNN right on {labels['right']})" if labels["n"] else ""), flush=True)
 
 
 def main():
@@ -895,6 +1077,7 @@ def main():
     lv.add_argument("--cal-weight", type=float, default=1.0, help="weight of calibration reps vs training data")
     lv.add_argument("--baud", type=int, default=921600)
     lv.add_argument("--no-blink", action="store_true", help="don't blink the receiver board's LED on gestures")
+    lv.add_argument("--no-save", action="store_true", help="don't save the run to data/live/")
     a = ap.parse_args()
     if a.cmd == "train":
         train(a.sessions, a.out, a.kind, a.min_conf, a.mode)
@@ -910,7 +1093,8 @@ def main():
             if not os.path.exists(cnn_path):
                 print(f"no CNN at {cnn_path} (train it: python tools/gesture_cnn.py train); using gradient boosting")
                 cnn_path = None
-        live(a.port, a.model, a.media_keys, a.baud, a.calibrate, a.cal_weight, cnn_path, not a.no_blink)
+        live(a.port, a.model, a.media_keys, a.baud, a.calibrate, a.cal_weight, cnn_path, not a.no_blink,
+             not a.no_save)
 
 
 if __name__ == "__main__":
