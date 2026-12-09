@@ -20,3 +20,6 @@ models/
 # Overnight background (no-gesture) recordings: large, kept locally for tools/false_rate.py
 data/jack/20261203_033709_apartment/
 data/jack/20261203_040751_apartment/
+
+# Saved live runs (gesture_live.py live): move a good one into data/<person>/ to keep it
+data/live/
