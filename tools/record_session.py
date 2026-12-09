@@ -5,6 +5,7 @@
     python tools/record_session.py --quick      # skip the setup form, reuse last answers
     python tools/record_session.py --endless    # gestures at your own pace, label each with 1/2/3
     python tools/record_session.py --demo       # practice run with fake data, no board
+    python tools/record_session.py --cnn        # the gesture CNN checks every gesture as you go
 
 The rig must run the current firmware (40 MHz, 200 packets/s): the recorder won't start
 otherwise and shows what's wrong in red. Close csi_live.py first (one program per COM port).
@@ -12,6 +13,14 @@ otherwise and shows what's wrong in red. Close csi_live.py first (one program pe
 GREEN screen: follow the white hand. GRAY: rest, forearm down and out of the gap; it shows
 the next gesture. A swipe that barely moved the signal, or a trial with a low packet rate,
 is flagged right away: press R to redo it.
+
+CNN check (--cnn, or the box in the setup form; needs models/gesture_cnn.pt): the live movement
+detector and the gesture CNN run on the stream while you record. After each gesture the screen
+says whether the detector picked up the movement and what the CNN read it as ("CNN ✓ swipe 93%"
+or "CNN read it as swipe + back"). A gesture the detector missed (or merged with a movement
+before GO) gives no training example: redo it. A gesture the CNN misread may still be fine; redo
+it if you know it was off. trials.csv gets cnn_label / cnn_conf, meta.json the agreement, and in
+endless mode each label shows what the CNN thought.
 
 Gestures (music-v4, elbow pivot):
     swipe       one pass along the line between the boards  -> next track
@@ -33,6 +42,7 @@ import csv
 import json
 import math
 import os
+import queue
 import random
 import re
 import sys
@@ -44,7 +54,7 @@ import serial
 import serial.tools.list_ports
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
                              QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QSpinBox,
                              QVBoxLayout, QWidget)
 
@@ -101,6 +111,9 @@ RIG_RATE = 200
 MIN_RATE = 150                # below this the session is flagged (and a trial gets a warning)
 MIN_SWIPE_MOTION = 1.5        # swipes on the rig reach 2.8-4.8x the rest; under 1.5x the hand likely missed the gap
 NAME_OF = {"swipe": "swipe", "swipe_back": "swipe + back", "palm": "palm", "other": "not a gesture"}
+CNN_NAME = {"swipe": "swipe", "swipe_back": "swipe + back", "palm_in": "palm", "other": "not a gesture"}
+CNN_EXPECT = {"swipe": "swipe", "swipe_back": "swipe_back", "palm": "palm_in", "other": "other"}
+CNN_MODEL = os.path.normpath(os.path.join(ROOT, "..", "models", "gesture_cnn.pt"))
 
 
 # ----------------------------------------------------------------- data source
@@ -115,11 +128,14 @@ class Source:
         self.amp = collections.deque(maxlen=40)
         self.motion = collections.deque(maxlen=3000)  # (host_time, motion)
         self.count, self.rssi = 0, 0
+        self.rssi_hist = collections.deque(maxlen=2000)   # last ~10 s of RSSI (resting-level check)
         self.type_counts = collections.Counter()
         self.info = {}            # firmware settings from the board's INFO reply
         self.mode = "waiting for data"
-        self.det = None           # endless mode: live movement segmenter (gesture_live.Detector)
-        self.moves = collections.deque(maxlen=50)   # (start, end) of movements it found
+        self.det = None           # endless mode / CNN check: live movement segmenter (gesture_live.Detector)
+        self.moves = collections.deque(maxlen=50)   # (start, end, CNN label, CNN confidence) of movements it found
+        self.det_q = queue.SimpleQueue()            # packets for the detector thread
+        self.det_t = 0.0          # time of the last packet the detector has processed
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.port, self.baud = port, baud
@@ -199,21 +215,38 @@ class Source:
                     w = np.array(self.amp)[-20:]
                     self.motion.append((now, float((w.std(0) / (w.mean(0) + 1e-6)).mean())))
                 self.mode = csi_format.mode_name(n)
-                if self.det is not None:
-                    try:
-                        d = self.det.push(now, a, rssi)
-                        if d:
-                            self.moves.append((d["start"], d["end"]))
-                    except Exception as e:       # never let the segmenter stop recording
-                        print("segmenter:", e)
+                if self.det is not None:         # segmenter (+ CNN) on its own thread: never delay this one
+                    self.det_q.put((now, a, rssi))
             self.count += 1
             self.rssi = rssi
+            self.rssi_hist.append(rssi)
             with self.lock:
                 if self.out:
                     lab = self.follow or self
                     self.out.write(f"{now:.6f},{lab.label},{lab.trial},{line[4:]}\n")
         if self.ser:
             self.ser.close()
+
+    def start_detector(self, det):
+        """Run the live movement segmenter (gesture_live.Detector, with the CNN if it has one) on its
+        own thread. Packet times are taken on the reading thread, so a slow step here (closing a
+        movement and classifying it takes up to ~1 s on a busy laptop) can't skew the recording."""
+        self.det = det
+        threading.Thread(target=self._detect, daemon=True).start()
+
+    def _detect(self):
+        while not self.stop.is_set():
+            try:
+                now, a, rssi = self.det_q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                d = self.det.push(now, a, rssi)
+                if d:
+                    self.moves.append((d["start"], d["end"], d.get("label"), d.get("conf")))
+            except Exception as e:           # never let the segmenter stop recording
+                print("segmenter:", e)
+            self.det_t = now
 
     def set_output(self, path):
         """Switch to a new csi.csv (None = stop writing)."""
@@ -269,6 +302,11 @@ class SetupDialog(QDialog):
         self.selfpaced_s.setValue(last.get("selfpaced_s", 90))
         self.notes = QLineEdit("")
         self.notes.setPlaceholderText("anything different this time: rig moved, someone else in the room, ...")
+        self.cnn = QCheckBox("check each gesture with the gesture CNN as you go")
+        self.cnn.setChecked(bool(last.get("cnn")) and os.path.exists(CNN_MODEL))
+        self.cnn.setEnabled(os.path.exists(CNN_MODEL))
+        if not os.path.exists(CNN_MODEL):
+            self.cnn.setToolTip("no models/gesture_cnn.pt - train it with tools/gesture_cnn.py train")
         f.addRow("Mode", self.mode)
         f.addRow("Your name", self.name)
         f.addRow("Location", self.location)
@@ -277,6 +315,7 @@ class SetupDialog(QDialog):
         f.addRow("Reps", self.reps)
         f.addRow("Real-use block", self.selfpaced_s)
         f.addRow("Notes", self.notes)
+        f.addRow("CNN check", self.cnn)
         self.mode.currentIndexChanged.connect(self._mode_changed)
         self._mode_changed()
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -301,7 +340,7 @@ class SetupDialog(QDialog):
                     person=self.name.text().strip(), location=self.location.text().strip(),
                     hand=self.hand.currentText(), posture=self.posture.currentText(),
                     reps=self.reps.value(), selfpaced_s=self.selfpaced_s.value(),
-                    notes=self.notes.text().strip())
+                    notes=self.notes.text().strip(), cnn=self.cnn.isChecked())
 
 
 def slug(s):
@@ -666,10 +705,17 @@ class Recorder(QWidget):
         self.session_no = 0
         self.rate, self._last_count, self._last_rate_t = 0.0, 0, time.time()
         self._dead_s = 0
-        if cfg.get("endless_min"):
+        self.cnn = None
+        if cfg.get("cnn"):
+            import gesture_cnn
+            self.cnn = gesture_cnn.LiveCNN(cfg["cnn"])
+            print(f"CNN check on: {len(self.cnn.nets)} nets from {cfg['cnn']}")
+        if cfg.get("endless_min") or self.cnn:
             import gesture_live
-            src.det = gesture_live.Detector(None)
-            self.endless = dict(t0=None, counts=collections.Counter(), log=[], last_press=0.0, msg="")
+            self.gl = gesture_live
+            src.start_detector(gesture_live.Detector(None, self.cnn))
+        if cfg.get("endless_min"):
+            self.endless = dict(t0=None, counts=collections.Counter(), log=[], last_press=0.0, msg="", pending=[])
 
         self.setWindowTitle("CSI recording")
         lay = QVBoxLayout(self)
@@ -759,6 +805,12 @@ class Recorder(QWidget):
                     "flashed? Move the boards away from other Wi-Fi gear, or try another room.")
         return None
 
+    def rest_rssi(self):
+        """The rig's resting RSSI (saved in meta.json): 75th percentile of the last ~10 s (a hand in
+        the beam only lowers it). Jack's Dec 3 rig: -22 to -25 dBm; the Dec 7-8 rigs: -30 to -33."""
+        h = self.src.rssi_hist
+        return float(np.percentile(h, 75)) if len(h) >= 1000 else None
+
     def start_session(self):
         self.session_no += 1
         self._t_start = getattr(self, "_t_start", time.time())
@@ -816,6 +868,23 @@ class Recorder(QWidget):
             meta["firmware"] = self.src.info
         if self.src2 and self.src2.info:
             meta["firmware_b"] = self.src2.info
+        if self.cnn is not None:
+            ok = [t for t in self.trials if t["status"] == "ok" and "cnn_label" in t]
+            agree = collections.Counter(t["label"] for t in ok if t["cnn_label"] == CNN_EXPECT[t["label"]]
+                                        and t.get("cnn_conf", 0) >= self.cnn.min_conf)
+            seen = collections.Counter(t["label"] for t in ok if t["cnn_label"])
+            allg = collections.Counter(t["label"] for t in ok)
+            meta["cnn_check"] = {g: dict(trials=allg[g], detected=seen[g], cnn_right=agree[g]) for g in allg}
+            if ok:
+                print(f"  CNN check: detector found {sum(seen.values())}/{len(ok)} gestures, CNN right on "
+                      f"{sum(agree.values())}/{len(ok)}  ("
+                      + ", ".join(f"{NAME_OF[g]} {agree[g]}/{allg[g]}" for g in allg) + ")")
+            if self.cfg.get("endless_min") and self.endless.get("cnn"):
+                e = self.endless["cnn"]
+                meta["cnn_check"] = dict(labeled_so_far=e["n"], cnn_agreed_so_far=e["agree"])
+                print(f"  CNN check: agreed with {e['agree']}/{e['n']} of your labels")
+        if self.rest_rssi() is not None:
+            meta["rest_rssi_dbm"] = round(self.rest_rssi())
         meta.update(end_time=time.strftime("%Y-%m-%d %H:%M:%S"), packets=packets, csi_mode=self.src.mode,
                     packet_types={csi_format.mode_name(n): c for n, c in self.src.type_counts.items()},
                     ok_trials=dict(counts), redo_or_aborted=sum(t["status"] != "ok" for t in self.trials))
@@ -890,6 +959,8 @@ class Recorder(QWidget):
             self.baseline = float(np.median(m)) if m.size > 20 else None
         if s["label"] == "rest" and not s.get("wait") and self.baseline:
             self.check_rest(self.src.motion_between(self.step_t0 + 0.5, now))
+        if s.get("feedback"):
+            self.check_cnn(final=True)
         self.si += 1
         if self.si >= len(self.group["steps"]):
             if self.cur and self.cur["status"] == "in_progress":
@@ -943,6 +1014,54 @@ class Recorder(QWidget):
         self.fb.setText(self.feedback_text())
         self.fb.setStyleSheet("color: #ffd166;" if problems else "")
 
+    # -- CNN check: did the live detector pick up the gesture, and what does the CNN read it as?
+    def check_cnn(self, final=False):
+        """Runs during the rest after a trial. The trial's movement is the first one the detector
+        found starting in [GO - 1 s, GO end + 1.5 s] (gesture_live.owner: how training data is
+        labeled); the detector reports it QUIET_END s after the motion stops."""
+        c = self.cur
+        if self.cnn is None or not c or not c.get("checked") or c.get("cnn_done") or not c["go_end"]:
+            return
+        lo, hi = c["go_start"] - 1.0, c["go_end"] + 1.5
+        mine = [m for m in list(self.src.moves) if lo <= m[0] <= hi]
+        if not mine:
+            # The detector posts a movement QUIET_END s after it ends. Judge on the detector's own
+            # clock (it may lag the packets a little): idle, and past the point where anything
+            # moving until 0.3 s after GO ended would have been posted.
+            det = self.src.det
+            waiting = det.state == "event" or self.src.det_t < c["go_end"] + 0.3 + self.gl.QUIET_END
+            if waiting and not final:
+                return                                   # still moving, or not reported yet
+            c["cnn_done"] = True
+            c["cnn_label"] = ""
+            if waiting:                                  # rest over and still moving: no verdict
+                print(f"  trial {c['trial']} {c['label']}: still moving when the rest ended - no CNN verdict", flush=True)
+                return
+            c["warning"] = "; ".join(x for x in (c.get("warning"), "detector missed it") if x)
+            self.low_trials += 1
+            self._show_cnn("⚠ the detector didn't pick up this movement (or merged it with one before GO)"
+                           "  -  press R to redo", True)
+            return
+        c["cnn_done"] = True
+        start, end, label, conf = mine[0]
+        c["cnn_label"], c["cnn_conf"] = label, round(float(conf), 2)
+        if label == CNN_EXPECT[c["label"]] and conf >= self.cnn.min_conf:
+            self._show_cnn(f"CNN ✓ {CNN_NAME[label]} {conf:.0%}", False)
+        else:
+            self._show_cnn(f"CNN read it as {CNN_NAME.get(label, label)} ({conf:.0%})  -  "
+                           "press R if the gesture was off", True)
+
+    def _show_cnn(self, msg, warn):
+        if not msg:
+            return
+        self.feedback = "   ".join(x for x in (self.feedback, msg) if x)
+        if self.step.get("feedback"):                    # still this trial's rest: show it
+            self.fb.setText(self.feedback_text())
+            if warn:
+                self.fb.setStyleSheet("color: #ffd166;")
+        text = msg.replace("⚠ ", "").replace("✓", "ok")     # the console may not take these symbols
+        print(f"  trial {self.cur['trial']} {self.cur['label']}: {text}".encode("ascii", "replace").decode(), flush=True)
+
     # -- keys
     def keyPressEvent(self, e):
         k = e.key()
@@ -979,14 +1098,19 @@ class Recorder(QWidget):
     # -- endless mode
     def endless_key(self, g):
         """Label the latest movement (or undo the last label). The label goes to events.csv either
-        way; on screen it only counts if the segmenter saw a movement for it."""
+        way; on screen it only counts if the segmenter saw a movement for it. The segmenter closes a
+        movement QUIET_END s after it stops (plus the CNN's time), often after the key press, so the
+        label is matched once the segmenter has caught up with the press (_resolve_labels)."""
         E, now = self.endless, time.time()
         with open(os.path.join(self.outdir, "events.csv"), "a", newline="") as f:
             if f.tell() == 0:
                 f.write("host_time,gesture\n")
             f.write(f"{now:.3f},{g}\n")
         if g == "undo":
-            if E["log"]:
+            if E["pending"]:
+                last = E["pending"].pop()
+                E["msg"] = f"↺ removed the last label ({NAME_OF.get(last[0], last[0])})"
+            elif E["log"]:
                 last = E["log"].pop()
                 if last[1]:
                     E["counts"][last[0]] -= 1
@@ -994,8 +1118,26 @@ class Recorder(QWidget):
             else:
                 E["msg"] = "nothing to undo"
             return
-        cands = [m for m in list(self.src.moves) if m[1] > E["last_press"] and now - ENDLESS_LOOKBACK_S <= m[1] <= now + 0.3]
+        E["pending"].append((g, now, E["last_press"]))
         E["last_press"] = now
+        E["msg"] = f"… {NAME_OF[g]}"
+        self._resolve_labels()
+
+    def _resolve_labels(self):
+        """Match waiting labels to movements (oldest first) once the segmenter has processed packets
+        up to press + 0.3 s + QUIET_END: by then every movement that ended by press + 0.3 s is closed
+        (the rule gesture_live.selfpaced_labeled uses offline). Gives up waiting after 5 s."""
+        E = self.endless
+        while E["pending"]:
+            g, now, prev = E["pending"][0]
+            if self.src.det_t < now + 0.3 + self.gl.QUIET_END and time.time() - now < 5:
+                return
+            E["pending"].pop(0)
+            self._label_movement(g, now, prev)
+
+    def _label_movement(self, g, now, prev):
+        E = self.endless
+        cands = [m for m in list(self.src.moves) if m[1] > prev and now - ENDLESS_LOOKBACK_S <= m[1] <= now + 0.3]
         used = bool(cands)
         if used:
             E["counts"][g] += 1
@@ -1007,8 +1149,14 @@ class Recorder(QWidget):
             E["msg"] = f"✓ {name} ({cands[-1][1] - cands[-1][0]:.1f} s)  -  {len(cands)} movements since the last label, used the latest"
         else:
             E["msg"] = f"✓ {name}  ({cands[-1][1] - cands[-1][0]:.1f} s movement, {now - cands[-1][1]:.1f} s ago)"
+        if cands and self.cnn is not None and cands[-1][2]:
+            lab, conf = cands[-1][2], cands[-1][3]
+            agree = lab == CNN_EXPECT[g] and (g == "other" or conf >= self.cnn.min_conf)
+            E["cnn"] = E.get("cnn", collections.Counter()) + collections.Counter(n=1, agree=int(agree))
+            E["msg"] += (f"    CNN ✓ {conf:.0%}" if agree else f"    CNN read it as {CNN_NAME.get(lab, lab)} ({conf:.0%})")
 
     def render_endless(self):
+        self._resolve_labels()
         E, now = self.endless, time.time()
         if E["t0"] is None:
             E["t0"] = now
@@ -1077,6 +1225,7 @@ class Recorder(QWidget):
             self.bar.setValue(int(1000 * min(1, el / s["dur"])))
             if s.get("feedback") and el > 0.6:
                 self.check_trial()
+                self.check_cnn()
             if s["view"] == "preview" and self.next_go_step():
                 self.state.setText(f"Next in {max(0.0, s['dur'] - el):.1f} s")
             if el >= s["dur"]:
@@ -1157,7 +1306,8 @@ class Recorder(QWidget):
             return
         with open(os.path.join(self.outdir, "trials.csv"), "w", newline="") as f:
             w = csv.DictWriter(f, ["trial", "label", "pace", "go_s", "direction", "status", "start", "go_start",
-                                   "go_end", "end", "motion_ratio", "rest_ratio", "pkt_rate", "warning"],
+                                   "go_end", "end", "motion_ratio", "rest_ratio", "pkt_rate", "warning",
+                                   "cnn_label", "cnn_conf"],
                                extrasaction="ignore")
             w.writeheader()
             w.writerows(self.trials)
@@ -1192,6 +1342,8 @@ def main():
                     help="do gestures at your own pace for as long as you like and label each one with "
                          "1/2/3 (0 = not a gesture); saved in MIN-minute chunks (default 10) until ESC")
     ap.add_argument("--reps", type=int, help="override reps per gesture (e.g. 2 for a quick check)")
+    ap.add_argument("--cnn", nargs="?", const=CNN_MODEL, metavar="MODEL",
+                    help="check every gesture with the gesture CNN as you record (default models/gesture_cnn.pt)")
     ap.add_argument("--other-s", type=int, help="override the free-movement block length (s)")
     ap.add_argument("--autopilot", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--screenshots", help=argparse.SUPPRESS)
@@ -1220,6 +1372,13 @@ def main():
         cfg["other_s"] = args.other_s
     if args.background:
         cfg["background_min"] = args.background
+    if args.cnn:
+        if not os.path.exists(args.cnn):
+            QMessageBox.critical(None, "No CNN", f"{args.cnn} not found.\n\nTrain it: python tools/gesture_cnn.py train")
+            return
+        cfg["cnn"] = args.cnn
+    elif cfg.get("cnn"):                     # the setup form's box
+        cfg["cnn"] = CNN_MODEL if os.path.exists(CNN_MODEL) else False
     if args.endless:
         cfg["endless_min"] = args.endless
     elif cfg.get("mode") == "endless" and not args.background:
@@ -1248,7 +1407,8 @@ def main():
 
     os.makedirs(ROOT, exist_ok=True)
     if not args.autopilot and not args.demo:
-        json.dump({k: saved_cfg.get(k) for k in ("mode", "person", "location", "reps", "hand", "posture", "selfpaced_s")},
+        json.dump({k: saved_cfg.get(k) for k in ("mode", "person", "location", "reps", "hand", "posture", "selfpaced_s",
+                                                  "cnn")},
                   open(last_path, "w"))
 
     win = Recorder(src, cfg, autopilot=args.autopilot)

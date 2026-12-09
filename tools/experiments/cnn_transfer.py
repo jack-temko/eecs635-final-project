@@ -179,7 +179,7 @@ def current_data():
     def make():
         rng = np.random.default_rng(0)
         return {n: (build(os.path.join(D, n), True, rng), build(os.path.join(D, n), False, rng)) for n in ALL}
-    return _cached("cnn_transfer_current_v2.pkl", make)
+    return _cached(f"cnn_transfer_current_q{S.G.QUIET_END}_v2.pkl", make)
 
 
 def old_data():
@@ -187,7 +187,7 @@ def old_data():
     def make():
         rng = np.random.default_rng(1)
         return {n: build(os.path.join(D, n), True, rng) for n in OLD}
-    return _cached("cnn_transfer_old_v2.pkl", make)
+    return _cached(f"cnn_transfer_old_q{S.G.QUIET_END}_v2.pkl", make)
 
 
 def tta_windows(name):
@@ -208,7 +208,7 @@ def tta_windows(name):
                 W.append(np.c_[w, (e - mu) / sd])
             out.append(np.array(W, np.float32))
         return np.stack(out)
-    return _cached(f"cnn_transfer_tta_{name}_v2.pkl", make)
+    return _cached(f"cnn_transfer_tta_{name}_q{S.G.QUIET_END}_v2.pkl", make)
 
 
 # ------------------------------------------------------------------ training

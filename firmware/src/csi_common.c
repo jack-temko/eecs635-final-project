@@ -27,6 +27,7 @@
 #include "nvs_flash.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
+#include "driver/gpio.h"
 
 #define CSI_MAX_LEN  384   // L-LTF + 40 MHz HT-LTF (STBC frames, up to 612, are not enabled)
 #define QUEUE_DEPTH  48
@@ -192,7 +193,7 @@ static void csi_apply_config(bool merge, int shift)
 // One line describing this build; the recorder saves it in every session's meta.json.
 static void print_info(void)
 {
-    printf("INFO,role=%s,bandwidth_mhz=%d,channel=%d,second=%s,htltf=%d,tx_rate_hz=%d,output=%s,"
+    printf("INFO,role=%s,bandwidth_mhz=%d,channel=%d,second=%s,htltf=%d,tx_rate_hz=%d,output=%s,blink=1,"
            "built=%s %s\n",
            ROLE_NAME, CSI_BANDWIDTH_MHZ, CSI_CHANNEL,
            CSI_SECOND_CHAN == WIFI_SECOND_CHAN_ABOVE ? "above" :
@@ -250,10 +251,31 @@ static void channel_scan(void)
 }
 #endif
 
+// LED feedback for the live gesture detector (tools/gesture_live.py): "BLINK <count> <on_ms>".
+// The blinks run on their own task, so a long blink never holds up the serial commands or CSI.
+#define LED_GPIO 21   // XIAO ESP32-S3 user LED (active low)
+typedef struct { uint8_t count; uint16_t on_ms; } blink_t;
+static QueueHandle_t blink_q;
+
+static void led_task(void *arg)
+{
+    blink_t b;                                         // pin set up by csi_capture_start (its log
+    while (true) {                                     // call overflowed this small stack)
+        if (xQueueReceive(blink_q, &b, portMAX_DELAY) != pdTRUE) continue;
+        for (int i = 0; i < b.count; i++) {
+            gpio_set_level(LED_GPIO, 0);
+            vTaskDelay(pdMS_TO_TICKS(b.on_ms));
+            gpio_set_level(LED_GPIO, 1);
+            vTaskDelay(pdMS_TO_TICKS(i + 1 < b.count ? 200 : 400));   // gap between blinks / after a pattern
+        }
+    }
+}
+
 // Serial commands from the laptop:
 //   "CFG <merge 0|1> <shift -1..15>\n"  -> reply "CFG_OK,<merge>,<shift>"
 //   "INFO"                              -> one "INFO,..." line with this build's settings
 //   "SCAN"                              -> "SCAN,<ch>,<frames>,<bytes>,<max rssi>" per channel, then SCAN_DONE
+//   "BLINK <count 1..5> <on_ms 20..3000>" -> blink the LED (queued), reply "BLINK_OK,<count>,<on_ms>"
 static void cmd_task(void *arg)
 {
     char line[48];
@@ -267,7 +289,15 @@ static void cmd_task(void *arg)
         }
         line[n] = 0;
         n = 0;
-        int merge, shift;
+        int merge, shift, count, on_ms;
+        if (sscanf(line, "BLINK %d %d", &count, &on_ms) == 2 && count >= 1 && count <= 5 &&
+            on_ms >= 20 && on_ms <= 3000) {
+            blink_t b = {.count = (uint8_t)count, .on_ms = (uint16_t)on_ms};
+            xQueueSend(blink_q, &b, 0);                // full queue (4 patterns waiting): drop it
+            printf("BLINK_OK,%d,%d\n", count, on_ms);
+            fflush(stdout);
+            continue;
+        }
         if (strcmp(line, "INFO") == 0) {
             print_info();
             continue;
@@ -291,6 +321,11 @@ void csi_capture_start(wifi_csi_cb_t cb)
     csi_apply_config(true, -1);
     ESP_ERROR_CHECK(esp_wifi_set_csi_rx_cb(cb, NULL));
     ESP_ERROR_CHECK(esp_wifi_set_csi(true));
+    gpio_reset_pin(LED_GPIO);
+    gpio_set_direction(LED_GPIO, GPIO_MODE_OUTPUT);
+    gpio_set_level(LED_GPIO, 1);                       // off
+    blink_q = xQueueCreate(4, sizeof(blink_t));
+    xTaskCreate(led_task, "led", 3072, NULL, 2, NULL);
     xTaskCreate(cmd_task, "csi_cmd", 3072, NULL, 3, NULL);
 }
 

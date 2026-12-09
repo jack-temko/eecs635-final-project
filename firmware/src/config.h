@@ -2,7 +2,11 @@
 // The tx and rx boards MUST be flashed with the same CSI_CHANNEL.
 #pragma once
 
-// 2.4 GHz channel (1-11 in the US). If a room is crowded, try 1, 6 or 11.
+// 2.4 GHz channel (1-11 in the US). Every training session is channel 11: keep it. Channel 10 was
+// tried (2026-12-08) and the CNN fell from 89% to 50% in the same room (palms cut short, "other"
+// everywhere). Packet loss with a hand in the beam (up to 47%) came from a phone streaming video
+// a foot from the rig: keep phones and laptops on Wi-Fi away from the boards. The receiver's
+// "SCAN" command lists the traffic per channel.
 #define CSI_CHANNEL        11
 
 // Packets per second the transmitter sends = CSI samples per second at the receiver.

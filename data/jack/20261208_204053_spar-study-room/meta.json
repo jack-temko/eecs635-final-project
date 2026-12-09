@@ -1,14 +1,15 @@
 {
   "mode": "endless",
-  "person": "Aqila",
-  "location": "Home40",
-  "hand": "right",
+  "person": "Jack",
+  "location": "spar study room",
+  "hand": "left",
   "posture": "sitting",
   "reps": 6,
-  "selfpaced_s": 90,
+  "selfpaced_s": 120,
   "notes": "",
+  "cnn": false,
   "endless_min": 10,
-  "port": "COM6",
+  "port": "COM12",
   "other_s": 0,
   "transmitter": "ESP32 board (two-board rig)",
   "rx_side": "left",
@@ -19,7 +20,7 @@
     "antenna_height_mm": 100
   },
   "demo": false,
-  "start_time": "2026-12-07 17:53:52",
+  "start_time": "2026-12-08 20:40:53",
   "gesture_set": "music-v4",
   "gestures": {
     "swipe": {
@@ -97,11 +98,23 @@
     "baseline_s": 10
   },
   "order": "blocked by gesture, gesture and pace order shuffled per session",
-  "end_time": "2026-12-07 17:54:05",
-  "packets": 1273,
+  "firmware": {
+    "role": "rx",
+    "bandwidth_mhz": "40",
+    "channel": "11",
+    "second": "below",
+    "htltf": "1",
+    "tx_rate_hz": "200",
+    "output": "binary",
+    "blink": "1",
+    "built": "Dec  7 2026 22:16:09"
+  },
+  "rest_rssi_dbm": -30,
+  "end_time": "2026-12-08 20:46:27",
+  "packets": 62378,
   "csi_mode": "HT-LTF 40 MHz",
   "packet_types": {
-    "HT-LTF 40 MHz": 62984
+    "HT-LTF 40 MHz": 63274
   },
   "ok_trials": {},
   "redo_or_aborted": 0

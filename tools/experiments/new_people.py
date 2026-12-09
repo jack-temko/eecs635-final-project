@@ -12,7 +12,9 @@ per CPU core.
 Session choice (the new people's sessions are 20 MHz, music-v2, 18 gestures + 6 stay-still each):
   - drop a session if the live detector finds < 90% of its swipes / swipe+backs, or its median
     gesture motion is < 1.3x the quiet level (the gestures barely disturbed the channel);
-  - drop single trials whose packet rate fell below 50/s or that have a gap > 0.5 s.
+  - drop single trials whose packet rate fell below 50/s or that have a gap > 0.5 s;
+  - drop Aqila's palm trials (DROP_LABELS): her palms barely move the channel (~1.1x quiet), the
+    live detector finds 4 of 84, and those few would teach the network a palm that isn't one.
 20 MHz is fine: the inputs are built from subcarrier groups, whatever their count (52 vs 114).
 
 Results (2026-12-07; seeds 3-5, ensemble = mean of the 3 nets; f = "other" movements that fired):
@@ -47,6 +49,9 @@ PEOPLE = ["aqila", "samantha"]
 OUT = os.path.join(S.ROOT, "models")                # results (gitignored, like the caches)
 NEW_W = 1.0               # sampling weight of the new sessions (jack's rig sessions = 1, old = 0.5)
 MIN_FOUND, MIN_MOT, MIN_RATE, MAX_GAP = 0.9, 1.3, 50, 0.5
+CACHE = S.CACHE           # where quality() caches; experiments that change the segmenter point it elsewhere
+FIXED_KEYS = None         # set of session names: keep exactly these instead of applying the rule
+DROP_LABELS = {"aqila": {"palm"}}   # gesture types left out per person (training and scoring)
 
 
 def pool(jobs):
@@ -71,7 +76,7 @@ def new_sessions():
 def quality(path):
     """Per-trial packet rate, longest gap, motion (90th pct, x quiet) and whether the live detector
     found the gesture, plus the session's CNN windows (cnn_transfer.build). Cached per session."""
-    cp = os.path.join(S.CACHE, f"newpeople_{S.name(path)}_v1.pkl")
+    cp = os.path.join(CACHE, f"newpeople_{S.name(path)}_q{S.G.QUIET_END}_v1.pkl")
     if os.path.exists(cp):
         with open(cp, "rb") as f:
             return pickle.load(f)
@@ -93,10 +98,16 @@ def quality(path):
                          hit=any(d["y"] is not None and d["c"] < 3 for d in mine)))
     rng = np.random.default_rng(zlib.crc32(S.name(path).encode()))
     out = dict(trials=rows, nsub=int(s.amp.shape[1]), train=T.build(path, True, rng), test=T.build(path, False, rng))
-    os.makedirs(S.CACHE, exist_ok=True)
+    os.makedirs(CACHE, exist_ok=True)
     with open(cp, "wb") as f:
         pickle.dump(out, f)
     return out
+
+
+def bad_trials(who, q):
+    """Trial numbers left out of a session: packet dropouts, and DROP_LABELS for this person."""
+    return {t["trial"] for t in q["trials"]
+            if t["rate"] < MIN_RATE or t["maxgap"] > MAX_GAP or t["label"] in DROP_LABELS.get(who, ())}
 
 
 def selected(verbose=False):
@@ -105,13 +116,13 @@ def selected(verbose=False):
     for p in new_sessions():
         who, key = os.path.basename(os.path.dirname(p)), S.name(p)
         q = quality(p)
-        bad = {t["trial"] for t in q["trials"] if t["rate"] < MIN_RATE or t["maxgap"] > MAX_GAP}
+        bad = bad_trials(who, q)
         found = np.mean([t["hit"] for t in q["trials"] if t["label"] in ("swipe", "swipe_back")])
         mot = np.median([t["mot"] for t in q["trials"] if t["label"] != "none"])
-        keep = found >= MIN_FOUND and mot >= MIN_MOT
+        keep = found >= MIN_FOUND and mot >= MIN_MOT if FIXED_KEYS is None else key in FIXED_KEYS
         if verbose:
             print(f"  {who:9s} {key:34s} {q['nsub']:3d} subcarriers  swipes found {found:4.0%}  "
-                  f"motion {mot:4.2f}x  dropout trials {len(bad)}  -> {'keep' if keep else 'drop'}")
+                  f"motion {mot:4.2f}x  trials left out {len(bad)}  -> {'keep' if keep else 'drop'}")
         if not keep:
             continue
 

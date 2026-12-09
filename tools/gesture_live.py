@@ -3,8 +3,9 @@
     python tools/gesture_live.py train data/jack/20261124_223720_apartment-alone [more sessions]
     python tools/gesture_live.py evaluate S1 S2 S3 S4 [--extra OLDER ...] --train-best
                                        # hold out each session in turn, compare models, keep the best
-    python tools/gesture_live.py live COM11                  # big on-screen readout
+    python tools/gesture_live.py live COM11                  # big on-screen readout (the CNN)
     python tools/gesture_live.py live COM11 --media-keys     # also press next/prev/play-pause
+    python tools/gesture_live.py live COM11 --hgb            # gradient boosting instead (+ calibration)
 
 Pipeline (the same one the on-device version will use):
   1. Per-packet amplitude, normalized by its mean (removes automatic gain changes).
@@ -23,6 +24,12 @@ Pipeline (the same one the on-device version will use):
   5. swipe / swipe_back / palm_in fire an action if p >= the model's min_conf.
 Training segments come from running the same segmenter over a recording and labeling
 each segment by the trial it overlaps.
+
+Live mode classifies with the CNN (models/gesture_cnn.pt, trained by gesture_cnn.py: 3 nets
+averaged, inputs computed from the packet stream as it arrives) when that file exists; --hgb
+uses the gradient-boosting bundle (models/gesture_logreg.pkl) and its quick calibration.
+Each action also blinks the receiver board's LED (one short blink = swipe, two = swipe + back,
+one long = palm; firmware BLINK command, --no-blink to turn it off).
 """
 
 import argparse
@@ -46,8 +53,15 @@ DEFAULT_MODEL = os.path.join(ROOT, "models", "gesture_logreg.pkl")
 ACTIONS = {"swipe": ">>  Next track", "swipe_back": "<<  Previous track", "palm_in": "||  Pause / resume"}
 TRIAL_TO_FIRST = {"swipe": "swipe", "swipe_back": "swipe_back", "palm": "palm_in"}
 VK = {"swipe": 0xB0, "swipe_back": 0xB1, "palm_in": 0xB3}   # Windows media keys
-QUIET_END, PAD, MIN_SEG, MAX_SEG, MIN_CONF = 0.6, 0.3, 0.25, 8.0, 0.6
+# Receiver board LED per gesture ("BLINK <count> <on ms>", firmware csi_common.c): swipe one short
+# blink, swipe + back two, palm one long one.
+BLINK = {"swipe": b"BLINK 1 150\n", "swipe_back": b"BLINK 2 150\n", "palm_in": b"BLINK 1 1000\n"}
+QUIET_END, PAD, MIN_SEG, MAX_SEG, MIN_CONF = 0.9, 0.3, 0.25, 8.0, 0.6
+# QUIET_END 0.9 s (was 0.6): a pause in the middle of a gesture (the turn of a swipe+back) no longer
+# splits it in two. Held-out CNN results: new people 71% -> 78%, rig sessions 82% -> 87%
+# (experiments/segment_fixes.py).
 RSSI_DROP_DB = 6      # a hand in the line drops RSSI 16-28 dB on the rig; also counts as "active"
+RSSI_REBASE_S = 5.0   # RSSI low this long with no motion: a new room level, not a hand (see Detector.push)
 WIN_S, LEAD_S = 5.0, 0.2   # "onset" mode: classify a fixed 5 s window from 0.2 s before motion starts
 
 
@@ -137,9 +151,13 @@ def seg_features(amp, mot, active, rel_rssi, floor, duration_s):
 class Detector:
     """Feed packets; returns a dict when a movement segment ends (classified if a model is set)."""
 
-    def __init__(self, bundle=None):
+    def __init__(self, bundle=None, cnn=None):
         self.model = (bundle or {}).get("model")
         self.min_conf = (bundle or {}).get("min_conf", MIN_CONF)
+        self.cnn = cnn                     # gesture_cnn.LiveCNN: classifies instead of the bundle's model
+        self.defer_cnn = False             # True: return the movement unclassified with d["snap"]; the
+        if cnn is not None:                # caller runs cnn.classify(start, end, snap) on its own thread
+            self.min_conf = cnn.min_conf
         self.mode = (bundle or {}).get("mode", "segment")   # "segment" (whole movement) or "onset" (fixed window)
         self._pending = None
         self.t = collections.deque(maxlen=12000)          # 60 s at 200 Hz
@@ -156,6 +174,10 @@ class Detector:
         self._last_active = None
         self._rate = 80.0
         self._base_t = 0.0                 # room baseline only uses packets after this time
+        self._blocked_s = 0.0              # time in the current movement that only counted because of RSSI
+        self.drops = collections.deque(maxlen=20)   # movements dropped for running over MAX_SEG
+        self._blocked_since = None         # RSSI low but no motion since this time
+        self.rebased = collections.deque(maxlen=20)  # RSSI baseline re-measured after a lasting drop
 
     def reset_baseline(self, at):
         """Forget the room baseline and re-measure it from packets after time `at`."""
@@ -190,6 +212,8 @@ class Detector:
                 self.profile = prof if self.profile is None or len(self.profile) != len(prof)                     else 0.7 * self.profile + 0.3 * prof
 
     def push(self, now, amp, rssi=0.0):
+        if self.cnn is not None:
+            self.cnn.push(now, amp, rssi)
         a = amp / (amp.mean() + 1e-6)
         self.t.append(now)
         self.amp.append(a)
@@ -209,12 +233,32 @@ class Detector:
             self._pending = None
             return self._segment(start, end, now)
         blocked = self.rssi_base is not None and rssi < self.rssi_base - RSSI_DROP_DB
+        # RSSI held low with no motion for RSSI_REBASE_S: the room changed (someone sat closer, an
+        # arm resting near the beam, a board nudged), not a gesture (a palm hold is ~3 s). Take the
+        # new level as the room's, or the movement never ends and is dropped at MAX_SEG.
+        if blocked and m <= self.thr:
+            if self._blocked_since is None:
+                self._blocked_since = now
+            elif now - self._blocked_since > RSSI_REBASE_S:
+                t = np.fromiter(self.t, float)
+                old = self.rssi_base
+                self.rssi_base = float(np.median(np.fromiter(self.rssi, float)[t >= now - 1.0]))
+                self.rebased.append(dict(t=now, old=old, new=self.rssi_base))
+                self._blocked_since = None
+                blocked = False
+        else:
+            self._blocked_since = None
         if m > self.thr or blocked:
             if self._seg_start is None:
                 self._seg_start = now
                 self.state = "event"
+                self._blocked_s = 0.0
+            if blocked and self._last_active is not None:
+                self._blocked_s += min(now - self._last_active, 0.1)
             self._last_active = now
             if now - self._seg_start > MAX_SEG:            # someone walking around: drop it
+                self.drops.append(dict(t=now, motion=m, thr=self.thr, rssi=rssi, rssi_base=self.rssi_base,
+                                       blocked_s=self._blocked_s))
                 self._seg_start, self.state = None, "armed"
             return None
         if self._seg_start is not None and now - self._last_active >= QUIET_END:
@@ -244,7 +288,13 @@ class Detector:
         xq = np.r_[x, steady_features(np.array(self.amp)[i], prof),
                    dip_features(t[i], np.fromiter(self.rssi, float)[i], self.rssi_base or 0.0, start, end)]
         d = dict(start=start, end=end, fired=now, x=x, x_onset=xo, x_quiet=xq)
-        if self.model is not None:
+        if self.cnn is not None:
+            if self.defer_cnn:
+                d["snap"] = self.cnn.snapshot()
+            else:
+                d.update(self.cnn.classify(start, end))
+                self.last_probs = d["probs"]
+        elif self.model is not None:
             p = self.model.predict_proba({"onset": xo, "quiet": xq}.get(self.mode, x)[None])[0]
             self.last_probs = dict(zip(self.model.classes_, p.round(2)))
             k = int(np.argmax(p))
@@ -419,7 +469,7 @@ def train(paths, out, kind="logreg", min_conf=MIN_CONF, mode="segment"):
     with open(out, "wb") as f:
         pickle.dump(dict(model=model, classes=list(model.classes_), kind=kind, min_conf=min_conf, mode=mode,
                          X=X, y=y,               # kept so the live demo can retrain with calibration reps
-                         sessions=[session_name(p) for p in paths]), f)
+                         quiet_end=QUIET_END, sessions=[session_name(p) for p in paths]), f)
     print(f"saved {out} ({kind}, {mode} windows, fires at p >= {min_conf})")
 
 
@@ -528,21 +578,36 @@ def evaluate(eval_paths, extra_paths, kinds=MODEL_KINDS, confs=(0.4, 0.5, 0.6, 0
 CAL_PROMPTS = {"swipe": "SWIPE  (next)", "swipe_back": "SWIPE + BACK  (previous)", "palm_in": "PALM  (pause)"}
 
 
-def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0):
+def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0, cnn_path=None, blink=True):
     import serial
     import matplotlib
     matplotlib.use("QtAgg")
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation
 
-    bundle = load_bundle(model_path)
-    det = Detector(bundle)
+    global QUIET_END                    # the HGB path segments the way its training data was segmented
+    cnn = None
+    if cnn_path:
+        import gesture_cnn
+        cnn = gesture_cnn.LiveCNN(cnn_path)
+        bundle = dict(classes=["swipe", "swipe_back", "palm_in", "other"])
+        print(f"CNN: {len(cnn.nets)} nets from {cnn_path}")
+        if cnn.quiet_end is not None and cnn.quiet_end != QUIET_END:
+            print(f"warning: the CNN was trained on {cnn.quiet_end} s movement gaps, the detector uses {QUIET_END} s")
+    else:
+        bundle = load_bundle(model_path)
+        QUIET_END = bundle.get("quiet_end", 0.6)        # bundles from before 2026-12-07: 0.6 s
+        print(f"gradient boosting: {model_path} ({bundle.get('kind')}, movement gap {QUIET_END} s)")
+    det = Detector(bundle, cnn)
     lock = threading.Lock()
     # Quick calibration before a demo: `calibrate` reps of each gesture when prompted; they are
     # added to the training data (weight cal_weight) and the model is retrained in a few seconds.
     cal = dict(plan=[], idx=0, X=[], y=[], msg="", busy=False, countdown=0.0)
 
     def start_calibration():
+        if cnn is not None:                   # the CNN isn't retrained live; C only re-measures the room
+            cal["plan"] = []
+            return
         if calibrate <= 0 or "X" not in bundle:
             cal["plan"] = []
             if "X" not in bundle:
@@ -576,11 +641,15 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0):
 
     start_calibration()
     events = collections.deque(maxlen=8)          # all classified segments
-    stats = dict(count=0, rssi=0)
+    stats = dict(count=0, rssi=0, burst=0, host=0.0)
     stop = threading.Event()
     types = collections.Counter()
 
+    link = {}                                     # the open serial port (the reader thread owns it)
+
     def press(label):
+        if blink and label in BLINK and link.get("ser"):
+            link["ser"].write(BLINK[label])       # receiver board's LED (firmware BLINK command)
         if media_keys and label in VK:
             import ctypes
             u = ctypes.windll.user32
@@ -589,6 +658,7 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0):
 
     def reader():
         with serial.Serial(port, baud, timeout=1) as ser:
+            link["ser"] = ser
             ser.reset_input_buffer()
             reader = csi_stream.LineReader()     # binary frames or text lines
             while not stop.is_set():
@@ -604,8 +674,11 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0):
                         continue
                     stats["count"] += 1
                     stats["rssi"] = parts[3]
+                    now = time.time()                  # laptop clock, as in the recordings
+                    stats["burst"] += now - stats["host"] < 5e-4
+                    stats["host"] = now
                     with lock:
-                        d = det.push(time.time(), csi_format.amplitudes(raw), float(parts[3]))
+                        d = det.push(now, csi_format.amplitudes(raw), float(parts[3]))
                     if d and cal["plan"] and cal["idx"] < len(cal["plan"]):
                         if d["end"] - d["start"] >= 0.5:       # ignore tiny fidgets
                             g = cal["plan"][cal["idx"]]
@@ -616,18 +689,38 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0):
                             if cal["idx"] == len(cal["plan"]):
                                 threading.Thread(target=finish_calibration, daemon=True).start()
                         continue
-                    if d:
-                        events.appendleft(d)
-                        try:
-                            if d["accepted"]:
-                                press(d["label"])
-                            what = ACTIONS[d["label"]] if d["accepted"] else f"(ignored: {d['label']})"
-                            print(f"{time.strftime('%H:%M:%S')}  {what}  {d['conf']:.0%}  "
-                                  f"{d['end'] - d['start']:.1f} s  { {k: float(v) for k, v in d['probs'].items()} }",
-                                  flush=True)
-                        except Exception as e:      # never let a side effect stop the reader
-                            print("warning:", e)
+                    if d and "snap" in d:
+                        cnn_pool.submit(classify_and_report, d)
+                    elif d:
+                        report(d)
 
+    def report(d):
+        events.appendleft(d)
+        try:
+            if d["accepted"]:
+                press(d["label"])
+            what = ACTIONS[d["label"]] if d["accepted"] else f"(ignored: {d['label']})"
+            print(f"{time.strftime('%H:%M:%S')}  {what}  {d['conf']:.0%}  "
+                  f"{d['end'] - d['start']:.1f} s  { {k: float(v) for k, v in d['probs'].items()} }",
+                  flush=True)
+        except Exception as e:      # never let a side effect stop the reader
+            print("warning:", e)
+
+    def classify_and_report(d):
+        """CNN worker thread: classifying takes tens of ms, which would stall packet reading."""
+        try:
+            d.update(cnn.classify(d["start"], d["end"], d.pop("snap")))
+            det.last_probs = d["probs"]
+        except Exception as e:
+            print("CNN failed:", e, flush=True)
+            return
+        report(d)
+
+    cnn_pool = None
+    if cnn is not None:
+        from concurrent.futures import ThreadPoolExecutor
+        det.defer_cnn = True
+        cnn_pool = ThreadPoolExecutor(1)
     threading.Thread(target=reader, daemon=True).start()
 
     fig = plt.figure(figsize=(10, 7))
@@ -667,6 +760,25 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0):
         if now - last["t"] >= 1:
             last["rate"] = (stats["count"] - last["c"]) / (now - last["t"])
             last.update(t=now, c=stats["count"])
+            while det.rebased:
+                x = det.rebased.popleft()
+                print(f"{time.strftime('%H:%M:%S')}  RSSI stayed low with no motion: room level {x['old']:.0f} -> "
+                      f"{x['new']:.0f} dBm (keep resting arms out of the gap)", flush=True)
+            while det.drops:                              # movements thrown away for running over MAX_SEG
+                x = det.drops.popleft()
+                why = (f"RSSI {x['rssi']:.0f} dBm, {x['rssi_base'] - x['rssi']:.0f} dB under the room's "
+                       f"{x['rssi_base']:.0f} - something in the beam" if x["blocked_s"] > MAX_SEG / 2 else
+                       f"motion {x['motion']:.3f} vs threshold {x['thr']:.3f} - the room never got quiet")
+                print(f"{time.strftime('%H:%M:%S')}  dropped a movement: active over {MAX_SEG:g} s ({why})", flush=True)
+            if now - last.setdefault("diag_t", now) >= 30 and stats["count"]:
+                with lock:
+                    fl, th, rb = det.floor, det.thr, det.rssi_base
+                    st = det.state
+                print(f"{time.strftime('%H:%M:%S')}  {last['rate']:.0f} packets/s, {stats['burst'] / stats['count']:.0%} "
+                      f"in bursts; detector {st}, motion floor {fl or 0:.3f}, threshold {th or 0:.3f}; "
+                      f"RSSI {stats['rssi']} dBm (room {rb or 0:.0f}, counts as movement under {(rb or 0) - RSSI_DROP_DB:.0f})",
+                      flush=True)
+                last["diag_t"] = now
         with lock:
             t = np.fromiter(det.t, float)
             m = np.fromiter(det.motion, float)
@@ -700,7 +812,23 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0):
                 bar_txt[k].set_text(f"{v:.0%}")
         gate = {"armed": "ready (quiet)", "event": "movement…"}[state]
         status.set_text(f"{last['rate']:.0f} pkt/s   RSSI {stats['rssi']} dBm   detector: {gate}"
-                        + ("   media keys ON" if media_keys else "") + "      [C] recalibrate  [S] skip")
+                        + ("   CNN" if cnn is not None else "   gradient boosting")
+                        + ("   media keys ON" if media_keys else "")
+                        + ("      [C] new room" if cnn is not None else "      [C] recalibrate  [S] skip"))
+        if cnn is not None and cal["countdown"]:          # [C] new room: countdown, re-measure, ready
+            if now < cal["countdown"]:
+                big.set_text(f"get still - {int(np.ceil(cal['countdown'] - now))}")
+                big.set_color("#6a4c93")
+                small.set_text("hands in your lap; the detector re-measures the room next")
+            elif thr is None:
+                big.set_text("measuring the room…")
+                big.set_color("#6a4c93")
+                small.set_text("stay still a few seconds")
+            else:
+                cal["countdown"] = 0.0
+                big.set_text("ready - go!")
+                big.set_color("#999")
+                small.set_text("")
         if cal["plan"]:
             if now < cal["countdown"]:
                 big.set_text(f"get still - {int(np.ceil(cal['countdown'] - now))}")
@@ -729,6 +857,9 @@ def live(port, model_path, media_keys, baud, calibrate=2, cal_weight=1.0):
             cal["countdown"] = time.time() + 3.0
             with lock:
                 det.reset_baseline(cal["countdown"])
+                if cnn is not None:
+                    cnn.reset()
+                    events.clear()                    # old detections would cover the new-room messages
             start_calibration()
             last.pop("msg_t", None)
         elif e.key == "s" and cal["plan"]:
@@ -756,11 +887,14 @@ def main():
     e.add_argument("-o", "--out", default=DEFAULT_MODEL)
     lv = sub.add_parser("live")
     lv.add_argument("port")
-    lv.add_argument("--model", default=DEFAULT_MODEL)
+    lv.add_argument("--model", default=DEFAULT_MODEL, help="gradient-boosting bundle (with --hgb)")
+    lv.add_argument("--cnn", default=None, help="CNN model (default models/gesture_cnn.pt)")
+    lv.add_argument("--hgb", action="store_true", help="classify with gradient boosting instead of the CNN")
     lv.add_argument("--media-keys", action="store_true", help="press Windows media keys on detections")
     lv.add_argument("--calibrate", type=int, default=2, help="reps of each gesture to calibrate with (0 = skip)")
     lv.add_argument("--cal-weight", type=float, default=1.0, help="weight of calibration reps vs training data")
     lv.add_argument("--baud", type=int, default=921600)
+    lv.add_argument("--no-blink", action="store_true", help="don't blink the receiver board's LED on gestures")
     a = ap.parse_args()
     if a.cmd == "train":
         train(a.sessions, a.out, a.kind, a.min_conf, a.mode)
@@ -769,7 +903,14 @@ def main():
         if a.train_best:
             train(a.sessions + a.extra, a.out, kind, conf, mode)
     else:
-        live(a.port, a.model, a.media_keys, a.baud, a.calibrate, a.cal_weight)
+        cnn_path = None
+        if not a.hgb:
+            import gesture_cnn
+            cnn_path = a.cnn or gesture_cnn.MODEL
+            if not os.path.exists(cnn_path):
+                print(f"no CNN at {cnn_path} (train it: python tools/gesture_cnn.py train); using gradient boosting")
+                cnn_path = None
+        live(a.port, a.model, a.media_keys, a.baud, a.calibrate, a.cal_weight, cnn_path, not a.no_blink)
 
 
 if __name__ == "__main__":

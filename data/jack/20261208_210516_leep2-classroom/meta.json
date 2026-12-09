@@ -1,14 +1,15 @@
 {
   "mode": "endless",
-  "person": "Aqila",
-  "location": "Home40",
+  "person": "Jack",
+  "location": "leep2 classroom",
   "hand": "right",
   "posture": "sitting",
   "reps": 6,
-  "selfpaced_s": 90,
-  "notes": "",
+  "selfpaced_s": 120,
+  "notes": "seat a",
+  "cnn": "C:\\Users\\jackt\\Classes\\EECS635-Embedded-Machine-Learning\\eecs635-final-project\\models\\gesture_cnn.pt",
   "endless_min": 10,
-  "port": "COM6",
+  "port": "COM12",
   "other_s": 0,
   "transmitter": "ESP32 board (two-board rig)",
   "rx_side": "left",
@@ -19,7 +20,7 @@
     "antenna_height_mm": 100
   },
   "demo": false,
-  "start_time": "2026-12-07 17:38:38",
+  "start_time": "2026-12-08 21:05:16",
   "gesture_set": "music-v4",
   "gestures": {
     "swipe": {
@@ -97,11 +98,27 @@
     "baseline_s": 10
   },
   "order": "blocked by gesture, gesture and pace order shuffled per session",
-  "end_time": "2026-12-07 17:41:22",
-  "packets": 15996,
+  "firmware": {
+    "role": "rx",
+    "bandwidth_mhz": "40",
+    "channel": "11",
+    "second": "below",
+    "htltf": "1",
+    "tx_rate_hz": "200",
+    "output": "binary",
+    "blink": "1",
+    "built": "Dec  7 2026 22:16:09"
+  },
+  "cnn_check": {
+    "labeled_so_far": 18,
+    "cnn_agreed_so_far": 13
+  },
+  "rest_rssi_dbm": -31,
+  "end_time": "2026-12-08 21:07:42",
+  "packets": 27602,
   "csi_mode": "HT-LTF 40 MHz",
   "packet_types": {
-    "HT-LTF 40 MHz": 16595
+    "HT-LTF 40 MHz": 30997
   },
   "ok_trials": {},
   "redo_or_aborted": 0
