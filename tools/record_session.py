@@ -1214,6 +1214,9 @@ class Recorder(QWidget):
         if now - self._last_rate_t >= 1:
             self.rate = (self.src.count - self._last_count) / (now - self._last_rate_t)
             self._last_count, self._last_rate_t = self.src.count, now
+            if now - getattr(self, "_info_t", now - 10) >= 10:     # the lock / other-rig numbers change
+                self._info_t = now
+                self.request_info()
             # Data stopped or isn't the rig's 40 MHz format mid-session: pause so no trial is wasted.
             self._dead_s = self._dead_s + 1 if (self.rate < 5 or self.src.mode not in (RIG_MODE, "waiting for data")) else 0
             if self._dead_s >= 2 and not self.paused and self.group["kind"] not in ("intro", "done"):
@@ -1297,8 +1300,11 @@ class Recorder(QWidget):
         self.alert.setText("⚠ " + problem if problem else "")
         self.alert.setVisible(bool(problem))
         rig = "✗ wrong firmware" if problem and problem.startswith("WRONG") else             "40 MHz ✓" if self.src.mode == RIG_MODE else self.src.mode
+        info = self.src.info          # receiver firmware 2026-12-09+: other rigs on the channel (ignored)
+        other = (f"   another rig nearby ({info.get('other_rssi_now')} dBm, ignored)"
+                 if float(info.get("other_pps", 0) or 0) > 20 else "")
         self.status.setText(f"{'●' if not problem else '○'} {self.rate:3.0f} packets/s   {rig}   RSSI {self.src.rssi} dBm"
-                            "        R redo   P pause   ESC save & quit")
+                            f"{other}        R redo   P pause   ESC save & quit")
 
     # -- saving
     def save_trials(self, force=False):

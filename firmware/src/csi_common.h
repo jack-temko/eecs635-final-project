@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include "esp_wifi.h"
 
 // Shared by all three firmware roles.
@@ -20,6 +21,11 @@ void csi_capture_start(wifi_csi_cb_t cb);
 
 // Init Wi-Fi in station mode with power save off (not connected to anything yet).
 void wifi_base_init(void);
+
+// Receiver: which transmitter it locked onto, as "key=value," fields for the INFO line, and
+// RELOCK (choose the strongest transmitter again). src/role_espnow.c.
+void rx_lock_info(char *buf, size_t n);
+void rx_relock(void);
 
 // Role entry points (src/role_*.c).
 void role_rx_espnow(void);

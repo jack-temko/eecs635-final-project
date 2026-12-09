@@ -191,14 +191,19 @@ static void csi_apply_config(bool merge, int shift)
 #endif
 
 // One line describing this build; the recorder saves it in every session's meta.json.
+// Receiver: also which transmitter it locked onto (rx_lock_info, role_espnow.c).
 static void print_info(void)
 {
+    char lock[200] = "";
+#if defined(CSI_ROLE_RX)
+    rx_lock_info(lock, sizeof(lock));
+#endif
     printf("INFO,role=%s,bandwidth_mhz=%d,channel=%d,second=%s,htltf=%d,tx_rate_hz=%d,output=%s,blink=1,"
-           "built=%s %s\n",
+           "%sbuilt=%s %s\n",
            ROLE_NAME, CSI_BANDWIDTH_MHZ, CSI_CHANNEL,
            CSI_SECOND_CHAN == WIFI_SECOND_CHAN_ABOVE ? "above" :
            CSI_SECOND_CHAN == WIFI_SECOND_CHAN_BELOW ? "below" : "none",
-           CSI_USE_HTLTF, TX_RATE_HZ, CSI_TEXT_OUTPUT ? "text" : "binary", __DATE__, __TIME__);
+           CSI_USE_HTLTF, TX_RATE_HZ, CSI_TEXT_OUTPUT ? "text" : "binary", lock, __DATE__, __TIME__);
     fflush(stdout);
 }
 
@@ -273,7 +278,9 @@ static void led_task(void *arg)
 
 // Serial commands from the laptop:
 //   "CFG <merge 0|1> <shift -1..15>\n"  -> reply "CFG_OK,<merge>,<shift>"
-//   "INFO"                              -> one "INFO,..." line with this build's settings
+//   "INFO"                              -> one "INFO,..." line with this build's settings (receiver:
+//                                          tx=<locked transmitter>,tx_rssi,others,other_rssi,other_pps,...)
+//   "RELOCK"                            -> receiver: choose the strongest transmitter again (~2 s)
 //   "SCAN"                              -> "SCAN,<ch>,<frames>,<bytes>,<max rssi>" per channel, then SCAN_DONE
 //   "BLINK <count 1..5> <on_ms 20..3000>" -> blink the LED (queued), reply "BLINK_OK,<count>,<on_ms>"
 static void cmd_task(void *arg)
@@ -305,6 +312,12 @@ static void cmd_task(void *arg)
 #if defined(CSI_ROLE_RX)
         if (strcmp(line, "SCAN") == 0) {
             channel_scan();
+            continue;
+        }
+        if (strcmp(line, "RELOCK") == 0) {
+            rx_relock();
+            printf("RELOCK_OK\n");
+            fflush(stdout);
             continue;
         }
 #endif
