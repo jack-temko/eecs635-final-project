@@ -58,14 +58,39 @@ SELFPACED_ONLY = {
     "jack/20261208_202753_spar-study-room": "v4",     # 53 labels, all matched a movement
     "jack/20261208_204053_spar-study-room": "v4",     # left hand: 55 labels, 82% matched
     "aqila/20261207_174316_home40": "aqila",          # 129 labels, 78% matched (her palms left out)
+    # 2026-12-09, Anshutz library study room, jack's rig (busy 2.4 GHz: ~25% of packets lost mid-gesture)
+    "jack/20261209_145821_anshutz-library-study-room": "v4",          # 8 labels, all matched
+    "jack/20261209_150517_anshutz-library-study-room": "v4",          # 48, all matched
+    "jack/20261209_154233_anshutz-library-study-room": "v4",          # 85, all matched
+    "jack/20261209_155350_anshutz-library-study-room": "v4",          # 5, all matched
+    "samantha/20261209_151218_anshutz-library-study-room": "samantha",  # 100, 88% matched
+    "samantha/20261209_153212_anshutz-library-study-room": "samantha",  # 63, 95% matched
+    # 2026-12-09 later, same room: jack alone (the other rig gone), aqila on her own rig
+    "jack/20261209_160346_anshutz-library-study-room": "v4",          # 102 labels, 98% matched
+    "jack/20261209_161352_anshutz-library-study-room": "v4",          # 61, 98% matched
+    "jack/20261209_162138_anshutz-library-study-room": "v4",          # 85, 98% matched
+    "jack/20261209_163209_anshutz-library-study-room": "v4",          # 38, 87% matched
+    "jack/20261209_164011_anshutz-library-study-room": "v4",          # 89, 99% matched
+    "jack/20261209_165015_anshutz-library-study-room": "v4",          # 63, 97% matched
+    "aqila/20261209_154248_study-room": "aqila",                      # 102, 94% matched
 }
+# Left out: aqila/20261209_155328_study-room (59% of the labels matched a movement: mostly "other"
+# presses with no movement found).
+# Self-paced sessions whose gesture types all count, despite new_people.DROP_LABELS for the person:
+# aqila's palms on 2026-12-09 came out whole (25 of 27 matched, and the model read 25 of 27 as palm).
+SP_KEEP_ALL = {"aqila/20261209_154248_study-room"}
 # Left out: meg/20261208_160826_leep-atrium (52% of the labels matched a movement; her swipes and
 # swipe + backs both came out ~1 s long, i.e. pieces) and jack's 2026-12-07 sessions (rig set up wrong).
-# Held-out (eval --mode selfpaced, 2026-12-08, 341 self-paced gestures in 10 sessions): without them
-# 73% of self-paced gestures right (prompted 81%), with them at weight 1: 74% (82%) - noise, and
-# jack's 12-08 right-hand session fell 89% -> 77%. So they're off by default (0); the deployed model
-# doesn't use them.
-SP_W = 0.0
+# 2026-12-08 (341 self-paced gestures in 10 sessions, eval --mode selfpaced): weight 1 made no
+# difference (73% -> 74%). 2026-12-09, with the library sessions (+355 gestures), holding out a whole
+# person-day at a time (no same-day data in training), self-paced gestures right:
+#                                 prompted only   weight 1   weight 3
+#   jack 12-08, study room             84%           88%        89%
+#   jack 12-09, library                86%           94%        96%    (swipes read as swipe + back: 17/50 -> 3/50)
+#   samantha 12-09, library            69%           78%        88%    (her palms read as "other": 27/48 -> 13/48)
+#   aqila 12-07, home                  63%           78%        90%
+# Prompted trials weren't re-tested at weight 3.
+SP_W = 3.0
 
 
 # ------------------------------------------------------------------ inputs (shared live / offline)
@@ -243,7 +268,9 @@ def _raw_selfpaced(path, seed_extra=0):
             return pickle.load(f)
     allsegs = G.cached_segments(path)
     where = {(d["start"], d["end"]): k for k, d in enumerate(allsegs)}
-    skip = NP.DROP_LABELS.get(os.path.basename(os.path.dirname(os.path.normpath(path))), set())
+    person = os.path.basename(os.path.dirname(os.path.normpath(path)))
+    keep_all = f"{person}/{os.path.basename(os.path.normpath(path))}" in SP_KEEP_ALL
+    skip = set() if keep_all else NP.DROP_LABELS.get(person, set())
     labeled = [d for d in G.selfpaced_labeled(path, allsegs) if S.YMAP[d["y"]] not in skip]
     t, amp, rssi = load_packets(path)
     mot = packet_motion(t, amp)
