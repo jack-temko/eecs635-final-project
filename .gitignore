@@ -2,6 +2,7 @@
 .pio/
 firmware/sdkconfig.*
 !firmware/sdkconfig.defaults
+!firmware/sdkconfig.defaults.chip
 
 # Wi-Fi credentials from the old phone-hotspot mode - never commit
 firmware/src/secrets.h

@@ -16,6 +16,9 @@ void csi_output_start(void);
 // seq: packet sequence number (transmitter's counter, or a local counter).
 void csi_output_push(uint32_t seq, const wifi_csi_info_t *info);
 
+// Blink the LED: count blinks of on_ms each (queued, returns at once).
+void led_blink(int count, int on_ms);
+
 // Configure CSI capture (L-LTF, 64 subcarriers) with the given callback.
 void csi_capture_start(wifi_csi_cb_t cb);
 

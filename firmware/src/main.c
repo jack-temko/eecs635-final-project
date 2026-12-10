@@ -5,6 +5,9 @@
 //   rx   receiver board (prints CSI over USB)
 
 #include "csi_common.h"
+#if CHIP_INFER
+#include "chip_task.h"
+#endif
 
 #if (defined(CSI_ROLE_TX) + defined(CSI_ROLE_RX)) != 1
 #error "Build with one of the PlatformIO environments: tx or rx"
@@ -17,6 +20,9 @@ void app_main(void)
     role_tx_espnow();            // never returns
 #else
     csi_output_start();
+#if CHIP_INFER
+    chip_task_start();           // on-chip gesture recognition (build env rxchip)
+#endif
     role_rx_espnow();            // never returns
 #endif
 }
