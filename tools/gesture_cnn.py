@@ -73,6 +73,9 @@ SELFPACED_ONLY = {
     "jack/20261209_164011_anshutz-library-study-room": "v4",          # 89, 99% matched
     "jack/20261209_165015_anshutz-library-study-room": "v4",          # 63, 97% matched
     "aqila/20261209_154248_study-room": "aqila",                      # 102, 94% matched
+    # 2026-12-09 evening, LEEP study room, meg on aqila's rig
+    "meg/20261209_202427_leep-study-room": "meg",                     # 101 labels, 97% matched
+    "meg/20261209_203438_leep-study-room": "meg",                     # 62, 97% matched
 }
 # Left out: aqila/20261209_155328_study-room (59% of the labels matched a movement: mostly "other"
 # presses with no movement found).
@@ -90,7 +93,18 @@ SP_KEEP_ALL = {"aqila/20261209_154248_study-room"}
 #   samantha 12-09, library            69%           78%        88%    (her palms read as "other": 27/48 -> 13/48)
 #   aqila 12-07, home                  63%           78%        90%
 # Prompted trials weren't re-tested at weight 3.
+# 2026-12-09 evening, experiments/prechip.py (64 sessions, 6 person-days held out two at a time,
+# 1153 self-paced gestures, 2-seed ensembles), mean over person-days / pooled:
+#   weight 3, GRU (this recipe) 83.8% / 85.1%     weight 6           80.9% / 81.3%
+#   packet-drop training        81.7% / 84.2%     average pooling    82.1% / 84.0%
+#   simulated int8 of this recipe: 83.9% / 85.4% (no loss)
 SP_W = 3.0
+# Network pooling: "gru" (bidirectional GRU over the conv sequence, keeps the order of events) or
+# "avg" (global average: only conv / ReLU / pool / dense on the chip, 1.7 points lower, above).
+# DROP_AUG: half of the training copies cut from a stream with 10-40% of the packets dropped in
+# bursts (2.1 points lower, above).
+POOL = os.environ.get("GCNN_POOL", "gru")     # train --pool sets it (the training workers read it too)
+DROP_AUG = False
 
 
 # ------------------------------------------------------------------ inputs (shared live / offline)
@@ -325,6 +339,60 @@ def _raw_prompted(path, seed_extra=0):
     return out
 
 
+def burst_keep(n, p, rng, burst=3.0):
+    """Keep-mask of n packets losing a share p in bursts (mean length `burst`): alternating
+    geometric runs of kept and lost packets."""
+    q = p / (burst * (1 - p))                       # good -> lost per packet, for a stationary loss p
+    runs, lost, total = [], rng.random() < p, 0
+    while total < n:
+        k = int(rng.geometric(1 / burst if lost else min(q, 1.0)))
+        runs.append((k, lost))
+        total += k
+        lost = not lost
+    keep = np.concatenate([np.full(k, not lo) for k, lo in runs])[:n]
+    keep[:2] = True
+    return keep
+
+
+def window_dropped(t, amp, rssi, s, e, rng):
+    a, b = np.searchsorted(t, s - HISTORY_S - 1.0), np.searchsorted(t, e + 1.5)
+    keep = burst_keep(b - a, rng.uniform(0.1, 0.4), rng)
+    ts, As, Rs = t[a:b][keep], amp[a:b][keep], rssi[a:b][keep]
+    return window(ts, As, packet_motion(ts, As), Rs, s, e)
+
+
+def raw_drop(path):
+    """session_raw with new training copies (same count per gesture, new jitter), half of them cut
+    from a stream with 10-40% of the packets dropped (DROP_AUG). Test windows unchanged."""
+    import gesture_live as G
+    import seg_models as S
+    cp = os.path.join(S.CACHE, f"gcnn_drop_{S.name(path)}_q{G.QUIET_END}_v1.pkl")
+    if os.path.exists(cp):
+        with open(cp, "rb") as f:
+            return pickle.load(f)
+    raw = session_raw(path)
+    t, amp, rssi = load_packets(path)
+    mot = packet_motion(t, amp)
+    rng = np.random.default_rng(zlib.crc32(("drop" + S.name(path)).encode()))
+    kj = {j: k for k, X, e, dur, c, j in raw["test"]}
+    train = []
+    for j, sg in enumerate(raw["segs"]):
+        if j not in kj:
+            continue
+        c, s, e = sg["c"], sg["start"], sg["end"]
+        for _ in range(5 if c < 3 else 2):
+            js, je = rng.uniform(-0.2, 0.2, 2)
+            if rng.random() < 0.5:
+                X, ee = window_dropped(t, amp, rssi, s + js, e + je, rng)
+            else:
+                X, ee = window(t, amp, mot, rssi, s + js, e + je)
+            train.append((kj[j], X, ee, e + je - s - js, c, j))
+    out = dict(raw, train=train)
+    with open(cp, "wb") as f:
+        pickle.dump(out, f)
+    return out
+
+
 def prior_of(raws):
     """Training statistics of the |change| channels: mean and mean square over all movements."""
     o = [x for r in raws for x in r["order"]]
@@ -389,7 +457,7 @@ def drop_trials(path, group):
 def _raw_job(args):
     name, path = args
     t0 = time.time()
-    session_raw(path)
+    raw_drop(path) if DROP_AUG else session_raw(path)
     return name, time.time() - t0
 
 
@@ -406,7 +474,7 @@ def prepare(jobs):
 def datasets(prior=None):
     """{name: (group, train tuple, test tuple)} and the prior (from jack's sessions if not given)."""
     ss = sessions()
-    raws = {n: session_raw(p) for n, (p, g) in ss.items()}
+    raws = {n: (raw_drop(p) if DROP_AUG else session_raw(p)) for n, (p, g) in ss.items()}
     if prior is None:
         prior = prior_of([raws[n] for n, (p, g) in ss.items() if g in ("v4", "v3", "v2", "old")])
     out = {}
@@ -567,9 +635,16 @@ def evaluate(mode, jobs, threads):
 
 
 # ------------------------------------------------------------------ deployable model
+def net_hp():
+    import cnn_transfer as T
+    return dict(T.HP, pool=POOL)
+
+
 def _train_job(args):
     seed, threads = args
+    import cnn_transfer as T
     import gesture_live as G
+    T.HP = net_hp()
     data, prior = datasets()
     predict = fit(list(data), data, seed, threads)
     return dict(state={k: v.cpu() for k, v in predict.net.state_dict().items()}, fnorm=predict.fnorm, prior=prior,
@@ -578,14 +653,13 @@ def _train_job(args):
 
 def train(jobs, threads):
     import torch
-    import cnn_transfer as T
     import new_people as NP
     prepare(jobs)
     t0 = time.time()
     with NP.pool(min(jobs, len(SEEDS))) as ex:
         outs = list(ex.map(_train_job, [(s, threads) for s in SEEDS]))
     data, prior = datasets()
-    bundle = dict(state_dicts=[o["state"] for o in outs], fnorm=outs[0]["fnorm"], prior=prior, hp=T.HP,
+    bundle = dict(state_dicts=[o["state"] for o in outs], fnorm=outs[0]["fnorm"], prior=prior, hp=net_hp(),
                   c_in=17, classes=CLASSES, min_conf=MIN_CONF, quiet_end=outs[0]["quiet_end"], seeds=SEEDS,
                   sessions=sorted(data), trained=time.strftime("%Y-%m-%d %H:%M"))
     os.makedirs(os.path.dirname(MODEL), exist_ok=True)
@@ -631,7 +705,14 @@ def main():
     ap.add_argument("--mode", default="groups", choices=["groups", "jack", "selfpaced"])
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--pool", choices=["gru", "avg"], help="train: network pooling (default POOL)")
+    ap.add_argument("--out", help="train: where to save the model (default models/gesture_cnn.pt)")
     a = ap.parse_args()
+    global POOL, MODEL
+    if a.pool:
+        POOL = os.environ["GCNN_POOL"] = a.pool
+    if a.out:
+        MODEL = os.path.abspath(a.out)
     if a.cmd == "train":
         train(a.jobs, a.threads)
     elif a.cmd == "eval" and a.mode == "selfpaced":
