@@ -47,7 +47,7 @@ TV, NB, NG = 160, 16, 8          # window steps, amplitude bands, subcarrier gro
 HISTORY_S = 10.0                 # quiet history before a movement: motion floor and RSSI baseline
 BUFFER_S = 25.0                  # live packet buffer (history + the longest movement + margin)
 PRIOR_K = 10                     # |change| rescaling: weight of the training statistics, in movements
-MIN_CONF = 0.5
+MIN_CONF = 0.6     # fire only at p >= this: 0.5 -> 0.6 cut wrong actions 8.9% -> 5.6% held-out (prechip.py)
 SEEDS = [3, 4, 5]
 FIXED_MU = np.r_[np.ones(NB), 1.7, -1.7].astype(np.float32)    # = seg_models.FIXED_MU / FIXED_SD
 FIXED_SD = np.r_[np.full(NB, 0.13), 1.8, 7.0].astype(np.float32)

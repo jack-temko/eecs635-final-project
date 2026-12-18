@@ -2,6 +2,7 @@
 .pio/
 firmware/sdkconfig.*
 !firmware/sdkconfig.defaults
+!firmware/sdkconfig.defaults.chip
 
 # Wi-Fi credentials from the old phone-hotspot mode - never commit
 firmware/src/secrets.h
@@ -23,3 +24,11 @@ data/jack/20261203_040751_apartment/
 
 # Saved live runs (gesture_live.py live): move a good one into data/<person>/ to keep it
 data/live/
+
+# LaTeX build files for the report (the PDF is copied to docs/report/)
+report/*.aux
+report/*.out
+report/*.toc
+report/*.log
+report/*.synctex.gz
+report/main.pdf

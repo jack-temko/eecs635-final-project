@@ -13,6 +13,10 @@
 
 #include "csi_common.h"
 #include "config.h"
+#if CHIP_INFER
+#include "chip_task.h"
+#include "chip_infer.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -48,6 +52,7 @@ typedef struct {
 
 static QueueHandle_t s_queue;
 static volatile uint32_t s_dropped;
+static volatile int s_raw = 1;          // RAW 0: stop sending CSI frames (the on-chip build still decides)
 
 void board_init(void)
 {
@@ -142,6 +147,10 @@ void csi_output_start(void)
 
 void csi_output_push(uint32_t seq, const wifi_csi_info_t *info)
 {
+#if CHIP_INFER
+    chip_feed(seq, info);               // the on-chip gesture recognition (chip_task.c)
+#endif
+    if (!s_raw) return;
     csi_pkt_t p;
     p.seq = seq;
     p.ts_us = info->rx_ctrl.timestamp;
@@ -194,16 +203,20 @@ static void csi_apply_config(bool merge, int shift)
 // Receiver: also which transmitter it locked onto (rx_lock_info, role_espnow.c).
 static void print_info(void)
 {
-    char lock[200] = "";
+    char lock[200] = "", chip[200] = "";
 #if defined(CSI_ROLE_RX)
     rx_lock_info(lock, sizeof(lock));
 #endif
-    printf("INFO,role=%s,bandwidth_mhz=%d,channel=%d,second=%s,htltf=%d,tx_rate_hz=%d,output=%s,blink=1,"
-           "%sbuilt=%s %s\n",
+#if CHIP_INFER
+    if (chip_ready()) chip_model_info(chip, sizeof(chip));
+    else snprintf(chip, sizeof(chip), "chip=0,chip_error=no PSRAM,");
+#endif
+    printf("INFO,role=%s,bandwidth_mhz=%d,channel=%d,second=%s,htltf=%d,tx_rate_hz=%d,output=%s,raw=%d,blink=1,"
+           "%s%sbuilt=%s %s\n",
            ROLE_NAME, CSI_BANDWIDTH_MHZ, CSI_CHANNEL,
            CSI_SECOND_CHAN == WIFI_SECOND_CHAN_ABOVE ? "above" :
            CSI_SECOND_CHAN == WIFI_SECOND_CHAN_BELOW ? "below" : "none",
-           CSI_USE_HTLTF, TX_RATE_HZ, CSI_TEXT_OUTPUT ? "text" : "binary", lock, __DATE__, __TIME__);
+           CSI_USE_HTLTF, TX_RATE_HZ, CSI_TEXT_OUTPUT ? "text" : "binary", s_raw, lock, chip, __DATE__, __TIME__);
     fflush(stdout);
 }
 
@@ -262,6 +275,12 @@ static void channel_scan(void)
 typedef struct { uint8_t count; uint16_t on_ms; } blink_t;
 static QueueHandle_t blink_q;
 
+void led_blink(int count, int on_ms)
+{
+    blink_t b = {.count = (uint8_t)count, .on_ms = (uint16_t)on_ms};
+    if (blink_q) xQueueSend(blink_q, &b, 0);           // full queue (4 patterns waiting): drop it
+}
+
 static void led_task(void *arg)
 {
     blink_t b;                                         // pin set up by csi_capture_start (its log
@@ -283,6 +302,11 @@ static void led_task(void *arg)
 //   "RELOCK"                            -> receiver: choose the strongest transmitter again (~2 s)
 //   "SCAN"                              -> "SCAN,<ch>,<frames>,<bytes>,<max rssi>" per channel, then SCAN_DONE
 //   "BLINK <count 1..5> <on_ms 20..3000>" -> blink the LED (queued), reply "BLINK_OK,<count>,<on_ms>"
+//   "RAW <0|1>"                         -> stop / resume the CSI frames, reply "RAW_OK,<0|1>"
+// On-chip build (rxchip) only (chip_task.c):
+//   "SELFTEST"                          -> run the nets on the built-in test windows: "SELFTEST,..."
+//   "CHIPRESET"                         -> new room / person: re-measure the room, reset the statistics
+//   "LED <0|1>"                         -> blink on the chip's own gestures (default 1)
 static void cmd_task(void *arg)
 {
     char line[48];
@@ -296,7 +320,29 @@ static void cmd_task(void *arg)
         }
         line[n] = 0;
         n = 0;
-        int merge, shift, count, on_ms;
+        int merge, shift, count, on_ms, onoff;
+        if (sscanf(line, "RAW %d", &onoff) == 1) {
+            s_raw = onoff != 0;
+            printf("RAW_OK,%d\n", s_raw);
+            fflush(stdout);
+            continue;
+        }
+#if CHIP_INFER
+        if (strcmp(line, "SELFTEST") == 0) {
+            chip_request_selftest();
+            continue;
+        }
+        if (strcmp(line, "CHIPRESET") == 0) {
+            chip_request_reset();
+            continue;
+        }
+        if (sscanf(line, "LED %d", &onoff) == 1) {
+            chip_set_led(onoff != 0);
+            printf("LED_OK,%d\n", onoff != 0);
+            fflush(stdout);
+            continue;
+        }
+#endif
         if (sscanf(line, "BLINK %d %d", &count, &on_ms) == 2 && count >= 1 && count <= 5 &&
             on_ms >= 20 && on_ms <= 3000) {
             blink_t b = {.count = (uint8_t)count, .on_ms = (uint16_t)on_ms};

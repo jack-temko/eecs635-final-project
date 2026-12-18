@@ -187,7 +187,7 @@ Printed fixture (`hardware/fixture/`): antennas face to face, 340 mm apart, 100 
 
 - **40 MHz works on the rig** (`tx_40mhz` + `rx_40mhz`): 114 subcarriers, 98 pkt/s, ~3% loss. Unlike the 20 MHz HT-LTF (#26), the 40 MHz HT-LTF comes out large (int8 mean ~52, 0.001% clipped). Gesture contrast roughly doubled: per-trial peak motion vs still, 20 → 40 MHz: swipe 3.3 → 7.3×, swipe+back 4.2 → 7.3×, palm 1.6 → 5.2×. Session 23:51 (100 Hz): detection AUC 1.00, stream detector caught 100% of gestures (65% at 20 MHz), 3 gestures 83–88% within session.
 - **Two-way (`trx`, both boards send and record)**: recorder `--port2` saves the second board's view as `csi_b.csv`. Booted together, the boards sent on the same 10 ms grid and one missed ~60% of the other's frames (it was still switching back from its own transmission); a random 0–3 ms delay per packet fixed most of it. One direction stays lossier (~160 vs ~200 frames/s at 200 Hz) with an unexplained ~8 dB RSSI asymmetry.
-- **Binary USB frames** (default; `CSI_TEXT_OUTPUT=1` for hex): sync + header + payload + checksum; `tools/csi_stream.py` turns frames back into the same `CSI,...` lines, so recordings and tools are unchanged. First attempt failed checksums on most frames: ESP-IDF's console turned every 0x0A byte into `
+- **Binary USB frames** (default; `CSI_TEXT_OUTPUT=1` for hex): sync + header + payload + checksum; `tools/csi_stream.py` turns frames back into the same `CSI,...` lines, so recordings and tools are unchanged. First attempt failed checksums on most frames: ESP-IDF's console turned every 0x0A byte into `
 `; fixed with `usb_serial_jtag_vfs_set_tx_line_endings(ESP_LINE_ENDINGS_LF)`. 40 MHz at 100 Hz: 39 KB/s instead of ~83 KB/s as hex, 0 bad frames.
 - **200 Hz** (`trx_40mhz_200hz`): 199 and ~160 frames/s on the two boards, 78 KB/s USB. Motion window is now 0.2 s of time (`analyze_session.roll_for`) rather than 20 packets, so 100 Hz sessions are unchanged.
 
@@ -345,6 +345,36 @@ Changes so this can't happen again:
 - **Per-trial warnings**: a swipe / swipe+back under 1.5x motion, or any trial under 150 packets/s, gets a yellow warning with "press R to redo". The reason is saved in trials.csv (`warning`), and trials kept despite a warning are counted at the end of the session. Palms are exempt from the motion check.
 - **Simpler setup form**: mode (Endless by default, or Guided), name, location, hand, posture, reps and real-use block (guided only), notes. Removed: transmitter (phone), receiver side, separate variation field, free-movement time (off; the near-miss block covers it), `--port2`. The rig geometry is filled in automatically.
 - **Simpler screen**: "N of M gestures done" at the top, a shorter gesture line (name, pace, direction), and a status bar with packets/s, "40 MHz ✓" and RSSI.
+
+### On-chip inference: the whole recognizer on the receiver (2026-12-09/10)
+
+The deployed model (`models/gesture_cnn.pt`: 3 CNN + bidirectional GRU nets, self-paced weight 3,
+cutoff 0.6) now runs on the receiver itself (firmware env `rxchip`). The laptop only displays.
+
+- **What runs on the chip** (`firmware/src/chip_infer.c`, plain C, no TFLite / ESP-DL): per packet the
+  114 HT-LTF amplitudes, the live detector (motion score over 0.2 s, threshold re-measured every 0.5 s,
+  RSSI dips, 0.9 s quiet end, 0.25-8 s movements), then per movement the 160-step window (16 bands,
+  motion, RSSI, 9 |change| channels with the session's running statistics) and the 3 nets. Weights
+  int8 with one scale per output channel (BatchNorm folded in), activations float32 (the S3 has a
+  single-precision FPU). 91,824 weights, 103 KB of flash. The GRU was worth porting: ~60 more lines of
+  C than average pooling, +1.7 points held-out (mean of person-days).
+- **Board setup:** core 1 runs the recognizer (`chip_task.c`), Wi-Fi stays on core 0; 240 MHz; the
+  last 30 s of packets (~3.5 MB) sit in the XIAO's 8 MB octal PSRAM. The app is 0.96 MB (1.5 MB
+  partition), 75 KB static RAM. The LED blinks on accepted gestures without the laptop.
+- **Same answers as the PC:** `tools/chip_parity.py` builds the same C file for the PC
+  (`tools/chip_sim`) and runs it and the Python live tool (`gesture_live.Detector` + `LiveCNN`) on
+  recordings with the receiver's clock. The detector reproduces numpy's float32 arithmetic, including
+  its pairwise summation order, so it finds the same movements to the packet. The window math is
+  single precision. On 5 sessions (4 people, 4 rooms): all 350 movements match, to the packet, with the
+  same label and action; the confidence differs by at most 0.012 (int8 weights). The nets alone, on the
+  embedded test windows: 6e-8 from the exported int8 reference, 8e-4 from PyTorch float.
+- **Found on the way:** the receiver's 32-bit packet timestamp sometimes jumps (single packets ~1000 s
+  off; one of Samantha's sessions has 3). The firmware rejects steps that are negative or over 2 s and
+  takes that step from the CPU timer instead.
+- **Self-test:** the header carries 4 test windows with PyTorch's outputs. The board runs them at boot
+  and on `SELFTEST`, and `tools/chip_demo.py` shows the result.
+- **Not measured yet** (no board connected when this was written): on-chip time per window and CPU
+  load. The board reports them (`GESTURE` / `CHIP` lines) and the demo shows them.
 
 ## Proposal (2026-11-24)
 

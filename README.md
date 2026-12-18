@@ -122,13 +122,56 @@ python tools/gesture_live.py live COM11          # live gesture demo (calibrates
 python tools/event_viewer.py                     # models/event_viewer.html: what the CNN sees, per movement
 ```
 
+## On-chip gesture recognition (the final demo)
+
+The receiver can recognize the gestures itself: the movement detector, the 160-step input window and
+the 3-net CNN + BiGRU ensemble (int8 weights, 103 KB) all run on the XIAO ESP32-S3 (second core,
+240 MHz, packet history in its 8 MB PSRAM). It blinks its own LED: swipe 1 short, swipe back 2 short,
+palm 1 long. The laptop only displays what the board reports.
+
+1. Flash the **receiver** with `env:rxchip` (instead of `env:rx`); the transmitter keeps `env:tx`. In VS
+   Code pick `env:rxchip` in PlatformIO's bottom bar and Upload, or from a terminal, with only the
+   receiver plugged in:
+
+   ```powershell
+   cd firmware
+   & "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -e rxchip -t upload --upload-port COM12
+   ```
+
+2. Run the demo window (no model, no PyTorch on the laptop):
+
+   ```powershell
+   python tools/chip_demo.py COM12
+   ```
+
+   It shows **SELF-TEST PASS** (the board ran the nets on built-in test windows and matched PyTorch),
+   then "measuring the room": stay still ~3 s. Then gesture. It switches the raw CSI stream off, so
+   the USB link carries ~3 KB/s of results instead of ~80 KB/s of CSI (`w` toggles it to show the
+   difference). Keys: `r` re-measure the room (new place or person), `t` self-test, `l` board LED,
+   `m` media keys, `q` quit. `--media-keys` presses next / previous / play-pause. Gestures are saved
+   to `data/live/chip_<time>/gestures.csv`.
+
+`env:rxchip` still streams CSI like `env:rx` (until `chip_demo.py` turns it off), so the recorder and
+`gesture_live.py` keep working with it. Without a board: `python tools/chip_demo.py --replay
+data/meg/20261209_203438_leep-study-room` runs the board's C code on the laptop over a recording
+(needs gcc, or WSL Ubuntu with gcc on Windows), and `python tools/chip_parity.py` checks that code
+against the Python live tool. After retraining, run `python tools/export_chip_model.py`, then rebuild.
+
+Serial protocol (text lines between the CSI frames): `GESTURE,<n>,<label>,<conf>,<accepted>,<4 probs>,
+<dur_ms>,<pkts>,<lost>,<window_us>,<infer_us>,<queue_max>` per movement; `CHIP,<state>,<motion>,<thr>,
+<rssi>,<rssi_base>,<pps>,<lost_pps>,<qdrops>,<cpu_pct>,<16 bands>` 20 times a second; commands
+`SELFTEST`, `CHIPRESET`, `RAW 0|1`, `LED 0|1` (details in `firmware/src/chip_task.c`).
+
 ## What's where
 
 ```
-firmware/              ESP32-S3 code (PlatformIO + ESP-IDF): env tx and env rx
+firmware/              ESP32-S3 code (PlatformIO + ESP-IDF): env tx, env rx and env rxchip
   src/config.h         channel, 40 MHz, 200 packets/s, transmit power (shared by tx and rx)
   src/role_espnow.c    tx: broadcasts numbered packets / rx: measures their CSI
-  src/csi_common.c     USB output, CSI capture, INFO / SCAN serial commands
+  src/csi_common.c     USB output, CSI capture, INFO / SCAN / RAW serial commands
+  src/chip_infer.c     rxchip: the gesture pipeline (detector, window, CNN + BiGRU) in plain C
+  src/chip_task.c      rxchip: runs it on core 1, prints GESTURE / CHIP lines, blinks the LED
+  src/chip_model.h     rxchip: the exported int8 model + test windows (tools/export_chip_model.py)
 hardware/fixture/      3D-printable two-board rig
 tools/
   record_session.py    labeled recording: endless or guided (+ --background for idle recordings)
@@ -138,6 +181,10 @@ tools/
   compact_session.py   trims idle stretches and gzips a session (run automatically)
   analyze_session.py   detection / segmentation / classification report
   gesture_live.py      live gesture detector: train / evaluate / live demo with quick calibration
+  gesture_cnn.py       trains the deployed CNN + BiGRU ensemble (models/gesture_cnn.pt)
+  chip_demo.py         demo window for the on-chip build (or --replay a recording)
+  export_chip_model.py models/gesture_cnn.pt -> firmware/src/chip_model.h
+  chip_parity.py       the board's C pipeline vs the Python live tool on recordings (tools/chip_sim)
   false_rate.py        false actions per hour on background recordings
   event_viewer.py      every movement of every session and what the held-out CNN made of it
   proposal_figures.py  figures for docs/proposal
