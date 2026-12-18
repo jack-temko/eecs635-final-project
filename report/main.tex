@@ -1,0 +1,300 @@
+% WaveSense final report. This file is also the source of the web version:
+% report/build.py turns it into docs/report/index.html and builds the PDF, so the two always
+% say the same thing. Keep to the commands build.py knows (see its docstring).
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[letterpaper,hmargin=0.7in,vmargin=0.7in]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage[table]{xcolor}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage[colorlinks=true,linkcolor=wsTealDeep,citecolor=wsTealDeep,urlcolor=wsTealDeep]{hyperref}
+\graphicspath{{figures/}}
+
+% one palette for the whole report: the figures, the tables and the web page use the same hexes
+\definecolor{wsTeal}{HTML}{008574}
+\definecolor{wsTealDeep}{HTML}{0B5C52}
+\definecolor{wsTint}{HTML}{DFF0EC}
+\definecolor{wsAmber}{HTML}{C2620E}
+\definecolor{wsInk}{HTML}{16201E}
+\definecolor{wsMuted}{HTML}{5F6C69}
+\definecolor{wsRule}{HTML}{D3DCD9}
+
+\captionsetup{font=footnotesize,labelfont={bf,color=wsTealDeep},labelsep=period}
+\titleformat{\section}{\normalfont\large\bfseries\color{wsInk}}{\textcolor{wsTeal}{\thesection}}{0.7em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries\color{wsInk}}{\textcolor{wsTeal}{\thesubsection}}{0.6em}{}
+\titlespacing*{\section}{0pt}{2ex plus .5ex minus .3ex}{0.8ex}
+\titlespacing*{\subsection}{0pt}{1.3ex plus .4ex minus .2ex}{0.5ex}
+\titlespacing*{\paragraph}{0pt}{1.5ex plus .3ex minus .2ex}{0.8em}
+\setlist{itemsep=2pt,parsep=0pt,topsep=4pt}
+% room around figures and tables
+\setlength{\textfloatsep}{16pt plus 4pt minus 4pt}
+\setlength{\floatsep}{16pt plus 4pt minus 4pt}
+\setlength{\intextsep}{16pt plus 4pt minus 4pt}
+\renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.6}\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.85}\setcounter{topnumber}{3}\setcounter{totalnumber}{4}
+\captionsetup{skip=9pt}
+\captionsetup[table]{position=top,skip=7pt}
+\renewcommand{\arraystretch}{1.06}
+\hypersetup{pdftitle={WaveSense: Wi-Fi Gesture Recognition on an ESP32-S3},
+  pdfauthor={Jack Temko, Aqila Hassan, Samantha Adorno, Meg Taggart}}
+
+% headline numbers under the abstract
+\newcommand{\stat}[2]{\hfill\begin{minipage}[t]{0.23\linewidth}\centering
+  {\Large\bfseries\color{wsTeal}#1}\\[1pt]{\footnotesize\color{wsMuted}#2}\end{minipage}\hfill}
+\newenvironment{glance}{\par\vspace{14pt}\noindent{\color{wsRule}\rule{\linewidth}{0.5pt}}\par\vspace{9pt}\noindent}
+  {\par\vspace{7pt}\noindent{\color{wsRule}\rule{\linewidth}{0.5pt}}\par\vspace{2pt}}
+\newcommand{\hd}[1]{{\footnotesize\bfseries\color{wsTealDeep}#1}}
+\newcommand{\overbudget}[1]{\textcolor{wsAmber}{\textbf{#1}}}
+
+\title{WaveSense: Wi-Fi Gesture Recognition on an ESP32-S3}
+\author{Jack Temko \and Aqila Hassan \and Samantha Adorno \and Meg Taggart}
+\date{EECS 635, Embedded Machine Learning \quad December 2026}
+
+\begin{document}
+
+% @title-begin (the web page draws its own header)
+\vspace*{6pt}
+\begin{center}
+  {\LARGE\bfseries\color{wsInk} WaveSense: Wi-Fi Gesture Recognition on an ESP32-S3}\\[16pt]
+  {\large Jack Temko \qquad Aqila Hassan \qquad Samantha Adorno \qquad Meg Taggart}\\[9pt]
+  {\small\color{wsMuted}EECS 635 Embedded Machine Learning \quad$\cdot$\quad Final report \quad$\cdot$\quad December 2026}
+\end{center}
+\vspace{14pt}
+% @title-end
+
+\begin{abstract}
+\noindent WaveSense is a touch-free music controller that needs no camera and nothing to wear. A hand moving between two small Wi-Fi boards changes the channel, and the receiving board, a Seeed XIAO ESP32-S3, recognizes the gesture on its own. It finds each movement in a 200-packet-per-second stream and classifies it with three small CNN + bidirectional GRU networks, in about 700 lines of C with no machine learning runtime. The ensemble has 91,824 int8 weights (103\,KB), needs 2.27 million multiply-accumulates (MACs) per gesture, and runs in 139\,ms on the board. On person-days held out of training it classifies 83.9\% of natural-pace gestures correctly with simulated int8 quantization. The rig and the training data mattered more for accuracy than the choice of network.
+\end{abstract}
+
+\begin{glance}
+\stat{103\,KB}{int8 model in flash}
+\stat{2.27\,M}{MACs per gesture}
+\stat{139\,ms}{on-chip, 3 networks}
+\stat{83.9\%}{held-out accuracy}
+\end{glance}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=6.5in]{teaser}
+  \caption{WaveSense. Left: the rig, with both boards on a printed stand 34\,cm apart. Right: the three gestures and their media commands.}
+  \label{fig:teaser}
+\end{figure}
+
+\section{Introduction}\label{sec:intro}
+
+Touch-free control helps when hands are wet, dirty, or busy. Cameras need light and raise privacy concerns. Wi-Fi is an alternative: a hand near a radio link changes how the signal arrives, and receivers already measure this for every packet as \emph{Channel State Information} (CSI).
+
+Two problems make CSI gestures hard to use on a small device. Models fail when the session changes: our first prototype reached 88\% within one session but 54 to 58\% on another (chance is 33\%). And that prototype needed a laptop to classify the CSI in Python. We set out to fix both.
+
+WaveSense recognizes three gestures (Figure~\ref{fig:teaser}): a \textbf{swipe} (next track), a \textbf{swipe and back} (previous track), and a held \textbf{palm} (pause or play). A fourth class, \textbf{other}, absorbs unrelated movement. Left and right swipes look nearly the same on a symmetric link, so they are one command.
+
+\paragraph{Contributions.}
+\begin{itemize}
+  \item \textbf{The whole recognizer on one ESP32-S3.} Detection, normalization, and a CNN + BiGRU ensemble run on the receiver in plain C and match our Python pipeline on all 350 movements we replayed.
+  \item \textbf{Accuracy that carries across sessions.} A 3D-printed stand cut the gap between within- and cross-session accuracy from 25--35 points to about 5--10.
+  \item \textbf{Measurements on the board:} accuracy, size, MACs, memory, and latency. Int8 weights cost no accuracy.
+\end{itemize}
+
+\section{Related Work}\label{sec:related}
+
+Widar3.0~\cite{widar3} handles domain changes with body-coordinate velocity profiles but needs several receivers and does not target a microcontroller. Hernandez and Bulut~\cite{hernandez2022} showed that an ESP32 can collect CSI and run inference on its own, and Armenta-Garcia et al.~\cite{armenta2025} run a 127\,KB DenseNet variant on an ESP32-S3 at 92.43\% accuracy and 232\,ms for five whole-body activities. WaveSense differs in its task, short hand gestures over a 34\,cm link, and in doing all of the work on the chip, from finding movements in the raw stream to the final decision. Tasks and protocols differ, so the accuracies are not directly comparable.
+
+\section{System Design}\label{sec:design}
+
+\subsection{Hardware and radio}
+
+Both boards are XIAO ESP32-S3 modules on the stand in Figure~\ref{fig:teaser}. The transmitter broadcasts 200 ESP-NOW packets per second on a 40\,MHz channel at a fixed rate and power, and the receiver reads the amplitudes of 114 subcarriers and the signal strength (RSSI) of each packet. Three choices improved the signal. A second ESP32-S3 as the transmitter, instead of a phone hotspot, removed rate and power changes we could not control. Moving from 20 to 40\,MHz roughly doubled the motion contrast of a swipe (3.3 to 7.3 times the still level). The stand has no metal and keeps the geometry the same in every session.
+
+\subsection{What a gesture looks like}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=6.5in]{gestures}
+  \caption{One example of each gesture. Top: change per subcarrier, each panel on its own scale. Bottom: signal strength relative to the quiet room, with the hand's dips marked.}
+  \label{fig:gestures}
+\end{figure}
+
+The hand blocks the link most when it is close to a tower. A swipe passes both towers and usually leaves two RSSI dips, a swipe and back leaves three, and a palm leaves one long dip (Figure~\ref{fig:gestures}). Swipe and swipe and back were our hardest pair: in an early gradient boosting model, features that count these dips raised accuracy on that pair from 60 to 74\%, so RSSI is an input to the final network.
+
+\subsection{Recognition pipeline}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=6.5in]{pipeline}
+  \caption{Everything after the radio runs on the receiver. Core 1 runs steps 1--3 on every packet and steps 4--6 once per movement.}
+  \label{fig:pipeline}
+\end{figure}
+
+Steps 1--3 (Figure~\ref{fig:pipeline}) run on every packet; steps 4--6 run once per movement, so a 139\,ms model fits.
+\begin{enumerate}
+  \item \textbf{Clean.} Divide the 114 amplitudes of each packet by their mean to cancel gain changes.
+  \item \textbf{Score motion.} Average each subcarrier's deviation from its mean over the last 0.2\,s.
+  \item \textbf{Detect.} Start a movement when the score exceeds an adaptive threshold (at least 1.4 times the room's quiet level) or RSSI drops by 6\,dB. End it after 0.9\,s of stillness. Keep movements of 0.25 to 8\,s.
+  \item \textbf{Build the window.} Pad the movement by 0.5\,s on each side and resample it to 160 steps, which removes most differences in speed.
+  \item \textbf{Classify.} Average the outputs of the three networks.
+  \item \textbf{Act.} Act only on a gesture with probability of at least 0.6: blink the LED and send one line over USB.
+\end{enumerate}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=6.5in]{stream}
+  \caption{Twenty seconds of a held-out session. The detector finds three movements (shaded); the model gets all three right.}
+  \label{fig:stream}
+\end{figure}
+
+Figure~\ref{fig:stream} shows the detector at work. Each of the 160 time steps has 17 values: signed amplitude change in 4 frequency bands; motion and RSSI relative to the quiet level; the mean absolute change in 8 subcarrier groups and over all subcarriers; and RSSI and motion rescaled to the window's own range. Normalization uses only past data, so training and live inputs are built the same way.
+
+\subsection{Model and training}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=6.5in]{arch}
+  \caption{One of the three networks. Block height follows channels and width follows time steps; movement length enters through a small dense branch because resampling removes it. Bottom: each layer's share of weights and MACs.}
+  \label{fig:arch}
+\end{figure}
+
+Each network (Figure~\ref{fig:arch}) has five 1D convolutions over time and a bidirectional GRU. The dilated layers widen the receptive field to cover several dips, and the GRU keeps their order. The three networks differ only in training seed; single networks varied by several points between seeds.
+
+The deployed model saw 64 sessions from all four of us in homes, classrooms, a lobby, and study rooms: 2,400 gestures, 1,000 prompted on screen and 1,400 at the user's own pace. Natural gestures, about twice as fast as prompted ones, count triple in training. Augmentation adds time warping, gain changes, and time reversal, and zeroes the amplitude bands in half the windows so the network cannot memorize a room.
+
+\subsection{Embedded implementation}
+
+Wi-Fi and the CSI callback stay on core 0, which copies each packet into a FreeRTOS queue of 160 packets (0.8\,s); a task on core 1 at 240\,MHz does the rest. The last 30\,s of packets are kept in external PSRAM.
+
+We wrote our own inference code instead of using TensorFlow Lite Micro, mainly to keep the GRU simple to support. Batch normalization is folded into the convolutions. Weights are int8 with one scale per output channel, and activations stay in float32, which the ESP32-S3 supports in hardware. At boot, the firmware checks its outputs on four stored windows against PyTorch.
+
+\section{Quantitative Evaluation}\label{sec:eval}
+
+\subsection{Model characteristics}
+
+Table~\ref{tab:layers} breaks down the cost of one network. The convolutions take two thirds of the MACs, the first one alone 20\% because it runs over 80 time steps. The GRU holds 40\% of the weights and 32\% of the MACs.
+
+\begin{table}[t]
+  \small
+  \begin{minipage}[t]{0.525\linewidth}
+    \centering
+    \caption{Weights and MACs, counted from the exported model. Biases, quantization scales, and activation functions are not counted.}
+    \label{tab:layers}
+    \setlength{\tabcolsep}{4.5pt}
+    \begin{tabular}{llrr}
+      \arrayrulecolor{wsTeal}\toprule[0.8pt]
+      \hd{Layer} & \hd{Output} & \hd{Weights} & \hd{MACs} \\
+      \arrayrulecolor{wsRule}\midrule
+      Conv, k7, stride 2   & $16\times80$ & 1,904  & 152,320 \\
+      Conv, k5, stride 2   & $24\times40$ & 1,920  & 76,800 \\
+      Conv, k5, stride 2   & $32\times20$ & 3,840  & 76,800 \\
+      Conv, k5, dilation 2 & $32\times20$ & 5,120  & 102,400 \\
+      Conv, k5, dilation 4 & $32\times20$ & 5,120  & 102,400 \\
+      BiGRU, 2 $\times$ 32 units & 64 & 12,288 & 245,760 \\
+      Dense layers & 4 & 416 & 416 \\
+      \midrule
+      One network & & 30,608 & 756,896 \\
+      \rowcolor{wsTint}\textbf{Ensemble of three} & & \textbf{91,824} & \textbf{2,270,688} \\
+      \arrayrulecolor{wsTeal}\bottomrule[0.8pt]
+    \end{tabular}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.445\linewidth}
+    \centering
+    \caption{On the XIAO ESP32-S3 at 240\,MHz, against our proposal's budget. Buffer sizes are from the firmware.}
+    \label{tab:hw}
+    \setlength{\tabcolsep}{4.5pt}
+    \begin{tabular}{lrr}
+      \arrayrulecolor{wsTeal}\toprule[0.8pt]
+      \hd{Metric} & \hd{Board} & \hd{Budget} \\
+      \arrayrulecolor{wsRule}\midrule
+      Model in flash & 103\,KB & 200\,KB \\
+      Internal RAM & 82\,KB & 150\,KB \\
+      PSRAM, packet history & 3.5\,MB & none \\
+      \midrule
+      Latency, one network & 46\,ms & 50\,ms \\
+      Latency, all three & \overbudget{139\,ms} & 50\,ms \\
+      Core 1 load, idle & 16\% & none \\
+      USB traffic & 2.7\,KB/s & none \\
+      \arrayrulecolor{wsTeal}\bottomrule[0.8pt]
+    \end{tabular}
+  \end{minipage}
+\end{table}
+
+\subsection{Performance on the ESP32-S3}
+
+Table~\ref{tab:hw} compares the deployed system with our proposal's budgets. Flash and RAM fit. Each network takes 46\,ms, under the 50\,ms target, but the ensemble takes 139\,ms. We accepted this because the networks run once per movement, not once per packet, and packets arriving meanwhile wait in the queue.
+
+The ensemble runs 16 million MACs per second, about 15 clock cycles per MAC. The inner loops are plain C that converts int8 weights to float without the chip's vector instructions, so an integer version that uses them is the clearest way to cut latency. Inference is also not the main delay the user feels: the action comes about 1\,s after the hand stops, mostly the detector's 0.9\,s wait for stillness (Figure~\ref{fig:hardware}).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=6.5in]{hardware}
+  \caption{The detector waits 0.9\,s after the hand stops, then runs the networks. Inference is a small part of the delay.}
+  \label{fig:hardware}
+\end{figure}
+
+\paragraph{Does the board give the same answer?} Recordings replayed through the firmware's C code (compiled for a PC) and through the Python pipeline gave the same timing, label, and action for all 350 movements in five sessions, with confidence within 0.012.
+
+\subsection{Recognition accuracy}
+
+We hold out all sessions from a person on a given day and test on the natural-pace gestures in them: six person-days and 1,153 gestures. These tests use two-network ensembles trained for evaluation, not the deployed weights, and the simulated int8 also quantizes activations, so it is stricter than the deployed format.
+
+\begin{table}[t]
+  \centering\small
+  \caption{Accuracy (\%) on held-out person-days, before the confidence cutoff. Mean is over person-days, pooled over gestures. Last row: GRU replaced by average pooling.}
+  \label{tab:acc}
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{lcccccccc}
+    \arrayrulecolor{wsTeal}\toprule[0.8pt]
+    \hd{Model} & \hd{Jack} & \hd{Jack} & \hd{Samantha} & \hd{Aqila} & \hd{Aqila} & \hd{Meg} & \hd{Mean} & \hd{Pooled} \\
+    & \hd{12/08} & \hd{12/09} & \hd{12/09} & \hd{12/07} & \hd{12/09} & \hd{12/09} & & \\
+    \arrayrulecolor{wsRule}\midrule
+    CNN + BiGRU, float & 87.8 & 86.5 & 85.1 & 84.1 & 74.0 & 85.4 & 83.8 & 85.1 \\
+    \rowcolor{wsTint}\textbf{CNN + BiGRU, int8} & 87.8 & 87.2 & 84.5 & 84.1 & 74.0 & 86.1 & \textbf{83.9} & \textbf{85.4} \\
+    CNN + avg.\ pool, int8 & 82.7 & 86.7 & 83.1 & 84.1 & 71.9 & 85.4 & 82.3 & 84.3 \\
+    \arrayrulecolor{wsTeal}\bottomrule[0.8pt]
+  \end{tabular}
+\end{table}
+
+Table~\ref{tab:acc} shows no accuracy loss from int8. The same person can appear in training on other days, so this is not accuracy on new users. The GRU adds 1.7 points over average pooling in floating point, while pooling would cut weights by 41\% and MACs by 32\%.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=6.5in]{accuracy}
+  \caption{(a) Pooled confusion matrix, float, no cutoff; rows sum to 100\%. (b) A higher cutoff turns wrong actions into none.}
+  \label{fig:accuracy}
+\end{figure}
+
+Most errors are between swipe and swipe and back (Figure~\ref{fig:accuracy}a): 45 swipes were called swipe and back, and 39 went the other way. Raising the confidence cutoff from 0.5 to the deployed 0.6 cuts wrong actions from 8.9 to 5.6\% but raises missed gestures from 10.4 to 18.3\% (Figure~\ref{fig:accuracy}b). Skipping to the wrong song is more annoying than repeating a gesture.
+
+\subsection{What improved accuracy}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=6.5in]{levers}
+  \caption{Changes that moved accuracy. Each was measured on the data available at the time, so the rows are not cumulative.}
+  \label{fig:levers}
+\end{figure}
+
+Besides the stand and the dip features, two changes helped most (Figure~\ref{fig:levers}). The CNN ensemble beat gradient boosting, 85.0 to 80.6\% on 294 held-out gestures, though not significantly (McNemar $p=0.12$). Training on natural-pace gestures raised the mean over four person-days from 76 to 91\%, on an earlier and smaller test than Table~\ref{tab:acc}.
+
+\section{Impact}\label{sec:impact}
+
+WaveSense needs only two microcontroller boards and a printed stand, works in the dark, and records no images or audio. It could suit kitchens, workshops, or clinics, though we have not tested those settings. The firmware, stand design, recordings, and training code are public~\cite{repo}.
+
+\section{Limitations and Future Work}\label{sec:limits}
+
+All data comes from the four authors, so accuracy on new users is unknown. Accuracy comes from recordings, not a scored live trial. Nearby Wi-Fi traffic causes packet loss, and an earlier model fell from 89 to 50\% on another channel. Power draw and false triggers per hour are unmeasured. A laptop still presses the media key; Bluetooth from the board would remove it.
+
+
+\begin{thebibliography}{9}\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
+\footnotesize
+\bibitem{widar3} Y.~Zheng et al., ``Zero-effort cross-domain gesture recognition with Wi-Fi,'' in \emph{Proc.\ ACM MobiSys}, 2019.
+\bibitem{hernandez2022} S.~M. Hernandez and E.~Bulut, ``WiFi sensing on the edge: Signal processing techniques and challenges for real-world systems,'' \emph{IEEE Communications Surveys \& Tutorials}, 2022.
+\bibitem{armenta2025} J.~A. Armenta-Garcia et al., ``Tools and methods for achieving Wi-Fi sensing in embedded devices,'' \emph{Sensors}, vol.~25, no.~19, art.~6220, 2025.
+\bibitem{repo} J.~Temko et al., WaveSense: web version, code, and data, 2026. \url{https://jack-temko.github.io/eecs635-final-project/}
+\end{thebibliography}
+
+\end{document}
